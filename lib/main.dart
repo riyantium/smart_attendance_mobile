@@ -1,0 +1,308 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import 'api_client.dart';
+import 'ble_service.dart';
+
+void main() => runApp(const AttendanceApp());
+
+class AttendanceApp extends StatelessWidget {
+  const AttendanceApp({super.key});
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'Smart Attendance Mobile',
+    theme: ThemeData(
+      colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
+      useMaterial3: true,
+    ),
+    home: const AttendanceHome(),
+  );
+}
+
+class AttendanceHome extends StatefulWidget {
+  const AttendanceHome({super.key});
+
+  @override
+  State<AttendanceHome> createState() => _AttendanceHomeState();
+}
+
+class _AttendanceHomeState extends State<AttendanceHome> {
+  final baseUrl = TextEditingController(text: 'http://10.0.2.2:8000');
+  final subject = TextEditingController(text: 'Data Structures');
+  final qrToken = TextEditingController();
+  final bleId = TextEditingController();
+  ApiClient? api;
+  final ble = BleService();
+  Map<String, dynamic>? user;
+  Map<String, dynamic>? session;
+  String status = 'Configure the API URL, then choose a role.';
+  bool advertising = false;
+  bool scanning = false;
+
+  void setStatus(String value) => setState(() => status = value);
+
+  ApiClient get client => api ??= ApiClient(baseUrl: baseUrl.text.trim());
+
+  Future<void> login(String id) async {
+    try {
+      final result = await client.login(id);
+      setState(() => user = result);
+      setStatus('Logged in as ${result['name']} (${result['role']}).');
+    } catch (e) {
+      setStatus('Login failed: $e');
+    }
+  }
+
+  Future<void> startSession() async {
+    try {
+      final result = await client.startSession(subject.text.trim());
+      session = result;
+      bleId.text = result['ble_id'] as String;
+      await refreshQr();
+      try {
+        await ble.advertise(bleId.text);
+        advertising = true;
+        setStatus('Session started. Teacher BLE advertising is active.');
+      } catch (e) {
+        setStatus('Session started, but BLE advertising failed: $e');
+      }
+      setState(() {});
+    } catch (e) {
+      setStatus('Could not start session: $e');
+    }
+  }
+
+  Future<void> refreshQr() async {
+    if (session == null) return;
+    try {
+      final result = await client.getQr(session!['session_id'] as String);
+      qrToken.text = result['qr_token'] as String;
+      setState(() {});
+    } catch (e) {
+      setStatus('Could not refresh QR: $e');
+    }
+  }
+
+  Future<void> scanBle() async {
+    if (bleId.text.isEmpty) {
+      setStatus('Scan a QR first or enter the teacher BLE service UUID.');
+      return;
+    }
+    setState(() => scanning = true);
+    try {
+      await ble.scan(bleId.text.trim());
+      setStatus('Teacher BLE signal found.');
+    } catch (e) {
+      setStatus('BLE scan failed: $e');
+    } finally {
+      setState(() => scanning = false);
+    }
+  }
+
+  Future<void> verify() async {
+    try {
+      final result = await client.verifyAttendance(
+        qrToken: qrToken.text.trim(),
+        bleId: bleId.text.trim(),
+      );
+      setStatus(
+        'Attendance result: ${result['status']} via ${result['method']}.',
+      );
+    } catch (e) {
+      setStatus('Attendance rejected: $e');
+    }
+  }
+
+  Future<void> openQrScanner() async {
+    final value = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const QrScannerPage()),
+    );
+    if (value == null) return;
+    qrToken.text = value;
+    try {
+      final body = value.split('.').first;
+      final normalized = base64Url.normalize(body);
+      final decoded = jsonDecode(
+        utf8.decode(base64Url.decode(normalized)),
+      ) as Map<String, dynamic>;
+      setStatus(
+        'QR scanned for session ${decoded['session_id']}. Now scan BLE.',
+      );
+    } catch (_) {
+      setStatus('QR scanned. Now scan BLE.');
+    }
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    if (advertising) ble.stopAdvertising();
+    baseUrl.dispose();
+    subject.dispose();
+    qrToken.dispose();
+    bleId.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Smart Attendance Mobile')),
+    body: ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        TextField(
+          controller: baseUrl,
+          decoration: const InputDecoration(
+            labelText: 'Backend URL',
+            hintText: 'http://10.0.2.2:8000',
+          ),
+          onChanged: (_) => api = null,
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Login',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton(
+                      onPressed: () => login('faculty-1'),
+                      child: const Text('Faculty'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => login('student-1'),
+                      child: const Text('Student 1'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => login('student-2'),
+                      child: const Text('Student 2'),
+                    ),
+                  ],
+                ),
+                if (user != null) Text('${user!['name']} - ${user!['role']}'),
+              ],
+            ),
+          ),
+        ),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Faculty session',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+                TextField(
+                  controller: subject,
+                  decoration: const InputDecoration(labelText: 'Subject'),
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton(
+                      onPressed: startSession,
+                      child: const Text('Start + advertise BLE'),
+                    ),
+                    OutlinedButton(
+                      onPressed: refreshQr,
+                      child: const Text('Refresh QR'),
+                    ),
+                  ],
+                ),
+                if (qrToken.text.isNotEmpty)
+                  Center(child: QrImageView(data: qrToken.text, size: 240)),
+                if (session != null)
+                  SelectableText(
+                    'BLE service: ${bleId.text}\nAdvertising: $advertising',
+                  ),
+              ],
+            ),
+          ),
+        ),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Student verification',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton(
+                      onPressed: openQrScanner,
+                      child: const Text('Scan QR'),
+                    ),
+                    OutlinedButton(
+                      onPressed: scanning ? null : scanBle,
+                      child: Text(scanning ? 'Scanning...' : 'Scan BLE'),
+                    ),
+                  ],
+                ),
+                TextField(
+                  controller: qrToken,
+                  decoration: const InputDecoration(labelText: 'QR token'),
+                ),
+                TextField(
+                  controller: bleId,
+                  decoration: const InputDecoration(
+                    labelText: 'Teacher BLE service UUID',
+                  ),
+                ),
+                FilledButton(
+                  onPressed: verify,
+                  child: const Text('Verify attendance'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Card(
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(status),
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Use two physical Android phones for BLE testing. The Android emulator cannot test the Bluetooth radio.',
+          style: TextStyle(color: Colors.black54),
+        ),
+      ],
+    ),
+  );
+}
+
+class QrScannerPage extends StatelessWidget {
+  const QrScannerPage({super.key});
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Scan attendance QR')),
+    body: MobileScanner(
+      onDetect: (capture) {
+        if (capture.barcodes.isEmpty) return;
+        final value = capture.barcodes.first.rawValue;
+        if (value != null && value.isNotEmpty) Navigator.pop(context, value);
+      },
+    ),
+  );
+}

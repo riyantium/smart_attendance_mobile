@@ -31,6 +31,18 @@ For an Android emulator, use `http://10.0.2.2:8000` as the backend URL. For a ph
 
 Use two physical Android phones for BLE testing. The emulator cannot test the Bluetooth radio. Grant camera and Bluetooth permissions when prompted.
 
+## Build without using local Android/Gradle space
+
+The repository includes a GitHub Actions workflow at `.github/workflows/build-apk.yml`. After this project is pushed to a GitHub repository:
+
+1. Open the repository on GitHub.
+2. Select **Actions**.
+3. Select **Build Android APK**.
+4. Select **Run workflow**.
+5. Download the `smart-attendance-debug-apk` artifact.
+
+Your phone can be disconnected while GitHub builds the APK. The resulting APK can be installed on two physical Android phones for BLE testing.
+
 ## Prototype security boundary
 
 The app scans for the temporary service UUID issued by the backend. BLE discovery is real, but the current challenge value is still a prototype placeholder; production should add a signed GATT challenge-response before treating BLE as strong attendance evidence.

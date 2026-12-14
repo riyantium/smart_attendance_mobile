@@ -42,6 +42,7 @@ class _AttendanceHomeState extends State<AttendanceHome> {
   String status = 'Configure the API URL, then choose a role.';
   bool advertising = false;
   bool scanning = false;
+  String? detectedBleId;
 
   void setStatus(String value) => setState(() => status = value);
 
@@ -92,9 +93,14 @@ class _AttendanceHomeState extends State<AttendanceHome> {
       setStatus('Scan a QR first or enter the teacher BLE service UUID.');
       return;
     }
-    setState(() => scanning = true);
+    setState(() {
+      scanning = true;
+      detectedBleId = null;
+    });
     try {
-      await ble.scan(bleId.text.trim());
+      final id = bleId.text.trim();
+      await ble.scan(id);
+      detectedBleId = id;
       setStatus('Teacher BLE signal found.');
     } catch (e) {
       setStatus('BLE scan failed: $e');
@@ -104,6 +110,10 @@ class _AttendanceHomeState extends State<AttendanceHome> {
   }
 
   Future<void> verify() async {
+    if (detectedBleId == null || detectedBleId != bleId.text.trim()) {
+      setStatus('Scan BLE near the teacher phone before verifying.');
+      return;
+    }
     try {
       final result = await client.verifyAttendance(
         qrToken: qrToken.text.trim(),
@@ -125,12 +135,15 @@ class _AttendanceHomeState extends State<AttendanceHome> {
     if (value == null) return;
     if (!mounted) return;
     qrToken.text = value;
+    detectedBleId = null;
     try {
       final body = value.split('.').first;
       final normalized = base64Url.normalize(body);
       final decoded = jsonDecode(
         utf8.decode(base64Url.decode(normalized)),
       ) as Map<String, dynamic>;
+      final id = decoded['ble_id'];
+      if (id is String && id.isNotEmpty) bleId.text = id;
       setStatus(
         'QR scanned for session ${decoded['session_id']}. Now scan BLE.',
       );

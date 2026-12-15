@@ -1,3 +1,7 @@
+// The current Flutter UI remains on Material for Android compatibility.
+// Keep this explicit until the project intentionally migrates to material_ui.
+// ignore_for_file: deprecated_member_use
+
 import 'dart:convert';
 import 'dart:async';
 

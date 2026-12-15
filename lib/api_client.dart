@@ -21,7 +21,7 @@ class ApiClient {
     final uri = Uri.parse('${baseUrl.replaceFirst(RegExp(r'/$'), '')}$path');
     final request = http.Request(method, uri)..headers.addAll(_headers);
     if (body != null) request.body = jsonEncode(body);
-    final response = await request.send();
+    final response = await request.send().timeout(const Duration(seconds: 12));
     final text = await response.stream.bytesToString();
     final decoded = text.isEmpty ? <String, dynamic>{} : jsonDecode(text);
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -58,6 +58,27 @@ class ApiClient {
       'ble_challenge': '${DateTime.now().microsecondsSinceEpoch}-${_nonce()}',
     },
   );
+
+  Future<bool> health() async {
+    final uri = Uri.parse('${baseUrl.replaceFirst(RegExp(r'/$'), '')}/health');
+    final response = await http.get(uri).timeout(const Duration(seconds: 5));
+    return response.statusCode == 200;
+  }
+
+  Future<Map<String, dynamic>> requestFallback(String studentId) =>
+      _request('POST', '/faculty-codes', body: {'student_id': studentId});
+
+  Future<Map<String, dynamic>> submitFallback({
+    required String codeId,
+    required String code,
+  }) => _request(
+    'POST',
+    '/faculty-codes/$codeId/verify',
+    body: {'code': code},
+  );
+
+  Future<Map<String, dynamic>> confirmFallback(String codeId) =>
+      _request('POST', '/faculty-codes/$codeId/confirm');
 
   Future<List<dynamic>> attendance(String sessionId) async =>
       (await _request('GET', '/attendance/$sessionId')) as List<dynamic>;

@@ -71,11 +71,7 @@ class ApiClient {
   Future<Map<String, dynamic>> submitFallback({
     required String codeId,
     required String code,
-  }) => _request(
-    'POST',
-    '/faculty-codes/$codeId/verify',
-    body: {'code': code},
-  );
+  }) => _request('POST', '/faculty-codes/$codeId/verify', body: {'code': code});
 
   Future<Map<String, dynamic>> confirmFallback(String codeId) =>
       _request('POST', '/faculty-codes/$codeId/confirm');

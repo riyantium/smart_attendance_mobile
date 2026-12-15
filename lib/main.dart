@@ -10,6 +10,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'api_client.dart';
+import 'ble_protocol.dart';
 import 'ble_service.dart';
 import 'diagnostics_page.dart';
 
@@ -73,7 +74,10 @@ class _AttendanceHomeState extends State<AttendanceHome> {
       bleId.text = result['ble_id'] as String;
       await refreshQr();
       try {
-        await ble.advertise(bleId.text, sessionId: session!['session_id'] as String);
+        await ble.advertise(
+          bleId.text,
+          sessionId: session!['session_id'] as String,
+        );
         advertising = true;
         setStatus('Session started. Teacher BLE advertising is active.');
       } catch (e) {
@@ -107,7 +111,12 @@ class _AttendanceHomeState extends State<AttendanceHome> {
     });
     try {
       final id = bleId.text.trim();
-      await ble.scan(id, expectedName: session == null ? null : 'SA-${(session!['session_id'] as String).replaceAll(RegExp(r'[^A-Za-z0-9]'), '').substring(0, 8)}');
+      await ble.scan(
+        id,
+        expectedName: session == null
+            ? null
+            : BleProtocol.advertisingName(session!['session_id'] as String),
+      );
       detectedBleId = id;
       setStatus('Teacher BLE signal found.');
     } catch (e) {
@@ -191,7 +200,9 @@ class _AttendanceHomeState extends State<AttendanceHome> {
           child: TextButton.icon(
             onPressed: () => Navigator.push(
               context,
-              MaterialPageRoute(builder: (_) => DiagnosticsPage(ble: ble, api: api)),
+              MaterialPageRoute(
+                builder: (_) => DiagnosticsPage(ble: ble, api: api),
+              ),
             ),
             icon: const Icon(Icons.bug_report_outlined),
             label: const Text('BLE diagnostics'),
@@ -309,10 +320,14 @@ class _AttendanceHomeState extends State<AttendanceHome> {
                   onPressed: user?['role'] == 'faculty' && session != null
                       ? () async {
                           try {
-                            final result = await client.requestFallback('student-1');
+                            final result = await client.requestFallback(
+                              'student-1',
+                            );
                             fallbackCodeId = result['code_id'] as String?;
-                            setStatus('Fallback request created: ${result['code_id']}. '
-                                'Student code: ${result['code']}. Student must submit it, then faculty confirms.');
+                            setStatus(
+                              'Fallback request created: ${result['code_id']}. '
+                              'Student code: ${result['code']}. Student must submit it, then faculty confirms.',
+                            );
                           } catch (e) {
                             setStatus('Could not create fallback request: $e');
                           }
@@ -325,28 +340,46 @@ class _AttendanceHomeState extends State<AttendanceHome> {
                   decoration: const InputDecoration(labelText: 'Fallback code'),
                   keyboardType: TextInputType.number,
                 ),
-                Wrap(spacing: 8, children: [
-                  OutlinedButton(
-                    onPressed: fallbackCodeId == null ? null : () async {
-                      try {
-                        final result = await client.submitFallback(
-                          codeId: fallbackCodeId!, code: fallbackCode.text.trim(),
-                        );
-                        setStatus('Fallback ${result['status']}. Faculty approval is required.');
-                      } catch (e) { setStatus('Fallback request failed: $e'); }
-                    },
-                    child: const Text('Submit fallback request'),
-                  ),
-                  OutlinedButton(
-                    onPressed: fallbackCodeId == null ? null : () async {
-                      try {
-                        final result = await client.confirmFallback(fallbackCodeId!);
-                        setStatus('Faculty fallback result: ${result['status']}.');
-                      } catch (e) { setStatus('Faculty confirmation failed: $e'); }
-                    },
-                    child: const Text('Faculty approve fallback'),
-                  ),
-                ]),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    OutlinedButton(
+                      onPressed: fallbackCodeId == null
+                          ? null
+                          : () async {
+                              try {
+                                final result = await client.submitFallback(
+                                  codeId: fallbackCodeId!,
+                                  code: fallbackCode.text.trim(),
+                                );
+                                setStatus(
+                                  'Fallback ${result['status']}. Faculty approval is required.',
+                                );
+                              } catch (e) {
+                                setStatus('Fallback request failed: $e');
+                              }
+                            },
+                      child: const Text('Submit fallback request'),
+                    ),
+                    OutlinedButton(
+                      onPressed: fallbackCodeId == null
+                          ? null
+                          : () async {
+                              try {
+                                final result = await client.confirmFallback(
+                                  fallbackCodeId!,
+                                );
+                                setStatus(
+                                  'Faculty fallback result: ${result['status']}.',
+                                );
+                              } catch (e) {
+                                setStatus('Faculty confirmation failed: $e');
+                              }
+                            },
+                      child: const Text('Faculty approve fallback'),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),

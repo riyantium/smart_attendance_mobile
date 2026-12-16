@@ -1,8 +1,7 @@
 # Smart Attendance Mobile V2
 
-Flutter Android client for signed QR attendance plus session-scoped BLE
-discovery. The backend remains the FastAPI service in
-`D:\projects\qr_attendance`.
+Flutter Android client plus an independent FastAPI backend for signed QR
+attendance and session-scoped BLE discovery. The backend is in `backend/`.
 
 ## Workflow
 
@@ -16,9 +15,12 @@ faculty-code fallback. QR-only success is never silent.
 ## Local setup
 
 ```powershell
-cd D:\projects\qr_attendance
-uvicorn app:app --host 0.0.0.0 --port 8000
-cd D:\projects\smart_attendance_mobile
+py -3.14 -m venv backend\.venv
+backend\.venv\Scripts\Activate.ps1
+python -m pip install -r backend\requirements.txt
+Copy-Item backend\.env.example backend\.env
+python -m alembic -c backend\alembic.ini upgrade head
+python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000
 flutter pub get
 flutter test
 flutter analyze

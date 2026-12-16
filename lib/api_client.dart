@@ -13,7 +13,7 @@ class ApiClient {
     if (accessToken != null) 'Authorization': 'Bearer $accessToken',
   };
 
-  Future<Map<String, dynamic>> _request(
+  Future<dynamic> _requestAny(
     String method,
     String path, {
     Map<String, dynamic>? body,
@@ -27,7 +27,19 @@ class ApiClient {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw Exception(decoded is Map ? decoded['detail'] ?? text : text);
     }
-    return Map<String, dynamic>.from(decoded as Map);
+    return decoded;
+  }
+
+  Future<Map<String, dynamic>> _request(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+  }) async {
+    final decoded = await _requestAny(method, path, body: body);
+    if (decoded is! Map) {
+      throw FormatException('Expected a JSON object from $path.');
+    }
+    return Map<String, dynamic>.from(decoded);
   }
 
   Future<Map<String, dynamic>> login(String userId) async {
@@ -77,7 +89,7 @@ class ApiClient {
       _request('POST', '/faculty-codes/$codeId/confirm');
 
   Future<List<dynamic>> attendance(String sessionId) async =>
-      (await _request('GET', '/attendance/$sessionId')) as List<dynamic>;
+      (await _requestAny('GET', '/attendance/$sessionId')) as List<dynamic>;
 
   String _nonce() => DateTime.now().millisecondsSinceEpoch.toRadixString(36);
 }

@@ -85,9 +85,9 @@ class ApiClient {
       'qr_token': qrToken,
       'ble_id': bleId,
       'ble_challenge': '${DateTime.now().microsecondsSinceEpoch}-${_nonce()}',
-      if (challengeId != null) 'challenge_id': challengeId,
-      if (bleSignature != null) 'ble_signature': bleSignature,
-      if (challengeId != null) 'protocol_version': 1,
+      ...?challengeId == null ? null : {'challenge_id': challengeId},
+      ...?bleSignature == null ? null : {'ble_signature': bleSignature},
+      ...?challengeId == null ? null : {'protocol_version': 1},
     },
   );
 

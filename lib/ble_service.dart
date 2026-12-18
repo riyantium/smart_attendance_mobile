@@ -351,7 +351,7 @@ class BleService {
     if (device == null) throw StateError('No secure GATT beacon was matched.');
     StreamSubscription<List<int>>? subscription;
     try {
-      await device.connect(timeout: const Duration(seconds: 10), license: License.free);
+      await device.connect(timeout: const Duration(seconds: 10), license: License.nonprofit);
       final services = await device.discoverServices(timeout: 10);
       final service = services.firstWhere((item) => item.uuid.str.toLowerCase() == serviceUuid.toLowerCase());
       final challengeCharacteristic = service.characteristics.firstWhere(

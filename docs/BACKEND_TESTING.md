@@ -3,7 +3,7 @@
 From `D:\projects\smart_attendance_mobile` in PowerShell:
 
 ```powershell
-py -3.14 -m venv backend\.venv
+py -3.13 -m venv backend\.venv
 backend\.venv\Scripts\Activate.ps1
 python -m pip install -r backend\requirements.txt
 Copy-Item backend\.env.example backend\.env
@@ -29,3 +29,31 @@ duplicate rejection. Exercise the faculty-approved fallback with BLE stopped,
 then close the session and confirm QR retrieval is rejected.
 
 Standalone diagnostics remains backend-independent and never creates attendance.
+
+## Recover a partially applied SQLite migration
+
+Run these commands from `D:\projects\smart_attendance_mobile`. They preserve
+the existing database; the first command creates a separate backup and the
+new migration inspects existing columns before adding or rebuilding anything.
+
+```powershell
+$backupTag = Get-Date -Format "yyyyMMdd_HHmmss"
+Copy-Item backend\data\attendance.db "backend\data\attendance_before_secure_gatt_$backupTag.db"
+py -3.13 -m venv backend\.venv
+backend\.venv\Scripts\Activate.ps1
+python -m pip install -r backend\requirements.txt
+python -m alembic -c backend\alembic.ini current
+python -m alembic -c backend\alembic.ini upgrade head
+python -m alembic -c backend\alembic.ini current
+```
+
+The expected final revision is `0002_secure_gatt`. Do not run `stamp`, delete
+the database, or use `Base.metadata.create_all()` as a migration repair.
+
+To start the secure backend after recovery:
+
+```powershell
+$env:BLE_VERIFICATION_MODE = "secure_gatt"
+$env:AUTO_CREATE_DB = "false"
+python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000
+```

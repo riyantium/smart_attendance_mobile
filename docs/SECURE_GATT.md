@@ -13,11 +13,12 @@ In PowerShell from the repository root:
 
 ```powershell
 Copy-Item backend\.env.example backend\.env
+py -3.13 -m venv backend\.venv
+backend\.venv\Scripts\Activate.ps1
 $env:BLE_VERIFICATION_MODE = "secure_gatt"
 $env:AUTO_CREATE_DB = "true"
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
 python -m pip install -r backend\requirements.txt
+python -m alembic -c backend\alembic.ini upgrade head
 python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000
 ```
 

@@ -5,6 +5,9 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+
+
 class Settings(BaseSettings):
     app_env: str = Field(default="development", alias="APP_ENV")
     database_url: str = Field(default="sqlite:///./backend/data/attendance.db", alias="DATABASE_URL")
@@ -16,7 +19,11 @@ class Settings(BaseSettings):
     cors_origins: str = Field(default="", alias="CORS_ORIGINS")
     auto_create_db: bool = Field(default=True, alias="AUTO_CREATE_DB")
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore", populate_by_name=True)
+    # Resolve the backend .env beside this module so starting from the
+    # repository root and starting from backend/ load the same configuration.
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_DIR / ".env", extra="ignore", populate_by_name=True
+    )
 
     @property
     def cors_origin_list(self) -> list[str]:

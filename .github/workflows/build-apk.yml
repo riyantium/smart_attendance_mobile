@@ -39,6 +39,10 @@ jobs:
         run: python -m pytest -q
         working-directory: backend
 
+      - name: Test Alembic migrations
+        run: python -m pytest -q tests/test_migrations.py
+        working-directory: backend
+
       # Keep this version aligned with the SDK constraint in pubspec.yaml.
       - name: Set up Flutter
         uses: subosito/flutter-action@v2

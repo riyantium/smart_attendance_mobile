@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Callable
 import uuid
+import base64
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
 from .db import create_database
-from .models import AttendanceRecord, AttendanceSession, AuditLog, FallbackCode, User
+from .models import AttendanceRecord, AttendanceSession, AuditLog, FallbackCode, ProximityChallenge, User
 from .schemas import (
     AttendanceResponse,
     CodeVerifyRequest,
@@ -23,10 +24,18 @@ from .schemas import (
     StartSessionRequest,
     UserResponse,
     VerifyRequest,
+    GattKeyRequest,
+    ProximityChallengeRequest,
+    ProximityChallengeResponse,
     row_to_attendance,
     timestamp,
 )
-from .security import decode_token, digest_code, issue_payload, issue_token, random_id
+from .security import (b64url, canonical_challenge, decode_token, digest_code,
+                       issue_payload, issue_token, random_id, sha256_text,
+                       unb64url)
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
 UTC = timezone.utc
@@ -124,12 +133,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allow_headers=["*"],
         )
 
-    with factory() as db:
-        seed_demo_users(db)
+    if settings.auto_create_db:
+        with factory() as db:
+            seed_demo_users(db)
 
     @application.get("/health")
     def health() -> dict:
-        return {"ok": True, "service": "smart-attendance-backend", "environment": settings.app_env}
+        return {"ok": True, "service": "smart-attendance-backend", "environment": settings.app_env,
+                "ble_verification_mode": settings.ble_verification_mode}
 
     @application.get("/")
     def root() -> dict:
@@ -189,14 +200,74 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
         return QRResponse(qr_token=issue_payload(payload, settings), expires_at=payload["exp"])
 
+    @application.post("/sessions/{session_id}/gatt-key")
+    def register_gatt_key(
+        session_id: str,
+        request: GattKeyRequest,
+        faculty: User = Depends(require_roles("faculty", "admin")),
+        db: Session = Depends(db_dependency),
+    ):
+        if request.algorithm != "Ed25519":
+            raise HTTPException(status_code=400, detail="Only Ed25519 is supported")
+        try:
+            raw = unb64url(request.public_key)
+            if len(raw) != 32:
+                raise ValueError("wrong key length")
+            Ed25519PublicKey.from_public_bytes(raw)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="Invalid Ed25519 public key")
+        session = open_session(db, session_id, faculty.id)
+        if faculty.role == "faculty" and session.faculty_id != faculty.id:
+            raise HTTPException(status_code=403, detail="Session belongs to another faculty member")
+        session.faculty_public_key = request.public_key
+        session.gatt_key_registered_at = utc_now()
+        audit(db, faculty.id, "GATT_KEY_REGISTERED", session.id, "OK")
+        db.commit()
+        return {"status": "REGISTERED", "algorithm": "Ed25519"}
+
+    @application.post("/sessions/{session_id}/proximity-challenges", response_model=ProximityChallengeResponse)
+    def issue_proximity_challenge(
+        session_id: str,
+        request: ProximityChallengeRequest,
+        student: User = Depends(require_roles("student")),
+        db: Session = Depends(db_dependency),
+    ):
+        if settings.ble_verification_mode != "secure_gatt":
+            raise HTTPException(status_code=409, detail="Secure GATT mode is not enabled")
+        qr = decode_token(request.qr_token, settings)
+        if qr.get("typ") != "attendance_qr" or str(qr.get("session_id")) != session_id:
+            raise HTTPException(status_code=400, detail="Invalid attendance QR token")
+        session = open_session(db, session_id, student.id)
+        if qr.get("nonce") != session.nonce or qr.get("ble_id") != session.ble_id:
+            raise HTTPException(status_code=400, detail="QR does not belong to this session")
+        if not session.faculty_public_key:
+            raise HTTPException(status_code=409, detail="Faculty GATT key is not registered")
+        issued = utc_now()
+        expires = min(issued + timedelta(seconds=settings.qr_ttl_seconds), session.expires_at)
+        challenge_id = random_id("challenge")
+        nonce = b64url(__import__("secrets").token_bytes(24))
+        protocol_version = 1
+        payload = canonical_challenge(challenge_id=challenge_id, session_id=session.id,
+                                      student_id=student.id, nonce=nonce,
+                                      expires_at=epoch(expires), protocol_version=protocol_version)
+        db.add(ProximityChallenge(
+            id=challenge_id, session_id=session.id, student_id=student.id,
+            challenge_digest=sha256_text(payload.decode()), nonce=nonce,
+            qr_token_digest=sha256_text(request.qr_token), protocol_version=protocol_version,
+            issued_at=issued, expires_at=expires,
+        ))
+        audit(db, student.id, "GATT_CHALLENGE_ISSUED", session.id, "OK")
+        db.commit()
+        return ProximityChallengeResponse(challenge_id=challenge_id, session_id=session.id,
+            student_id=student.id, challenge=b64url(payload), expires_at=epoch(expires),
+            protocol_version=protocol_version)
+
     @application.post("/attendance/verify", response_model=AttendanceResponse)
     def verify_attendance(
         request: VerifyRequest,
         student: User = Depends(require_roles("student")),
         db: Session = Depends(db_dependency),
     ):
-        if settings.ble_verification_mode != "prototype":
-            raise HTTPException(status_code=503, detail="Secure GATT verification is not implemented")
         qr = decode_token(request.qr_token, settings)
         if qr.get("typ") != "attendance_qr":
             raise HTTPException(status_code=400, detail="Invalid attendance QR token")
@@ -205,15 +276,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="QR does not belong to this session")
         if request.ble_id != session.ble_id or qr.get("ble_id") != session.ble_id:
             raise HTTPException(status_code=400, detail="BLE session does not match")
-        # This phase deliberately accepts only a development placeholder. It
-        # must be replaced by a server-issued GATT challenge before production.
-        audit(db, student.id, "ATTENDANCE_VERIFY", session.id, "PROTOTYPE_BLE_DISCOVERY")
+        if settings.ble_verification_mode == "secure_gatt":
+            if not request.challenge_id or not request.ble_signature or request.protocol_version != 1:
+                raise HTTPException(status_code=400, detail="Secure GATT proof is required")
+            challenge = db.get(ProximityChallenge, request.challenge_id)
+            if not challenge or challenge.session_id != session.id or challenge.student_id != student.id:
+                raise HTTPException(status_code=400, detail="Invalid proximity challenge")
+            if challenge.used_at is not None or challenge.expires_at <= utc_now():
+                raise HTTPException(status_code=409, detail="Proximity challenge expired or already used")
+            if challenge.qr_token_digest != sha256_text(request.qr_token):
+                raise HTTPException(status_code=400, detail="Proximity challenge is not bound to this QR")
+            if not session.faculty_public_key:
+                raise HTTPException(status_code=409, detail="Faculty GATT key is not registered")
+            payload = canonical_challenge(challenge_id=challenge.id, session_id=session.id,
+                                          student_id=student.id, nonce=challenge.nonce,
+                                          expires_at=epoch(challenge.expires_at),
+                                          protocol_version=challenge.protocol_version)
+            try:
+                Ed25519PublicKey.from_public_bytes(unb64url(session.faculty_public_key)).verify(
+                    unb64url(request.ble_signature), payload)
+            except (InvalidSignature, ValueError, TypeError):
+                audit(db, student.id, "ATTENDANCE_VERIFY", session.id, "INVALID_GATT_SIGNATURE")
+                db.commit()
+                raise HTTPException(status_code=400, detail="Invalid GATT signature")
+            challenge.used_at = utc_now()
+            method = "QR+BLE_GATT_ED25519"
+            audit(db, student.id, "ATTENDANCE_VERIFY", session.id, "SECURE_GATT")
+        else:
+            method = "QR+BLE_DISCOVERY_PROTOTYPE"
+            audit(db, student.id, "ATTENDANCE_VERIFY", session.id, "PROTOTYPE_BLE_DISCOVERY")
         try:
             db.add(
                 AttendanceRecord(
                     session_id=session.id,
                     student_id=student.id,
-                    method="QR+BLE_DISCOVERY_PROTOTYPE",
+                    method=method,
                     marked_at=utc_now(),
                 )
             )
@@ -224,7 +321,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             db.commit()
             raise HTTPException(status_code=409, detail="Attendance already marked") from error
         return AttendanceResponse(
-            status="PRESENT", method="QR+BLE_DISCOVERY_PROTOTYPE", verification_mode="prototype"
+            status="PRESENT", method=method, verification_mode=settings.ble_verification_mode
         )
 
     @application.post("/faculty-codes")

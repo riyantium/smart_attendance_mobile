@@ -55,12 +55,29 @@ class ApiClient {
   Future<Map<String, dynamic>> startSession(String subject) =>
       _request('POST', '/sessions/start', body: {'subject': subject});
 
+  Future<Map<String, dynamic>> registerGattKey({
+    required String sessionId,
+    required String publicKey,
+  }) => _request('POST', '/sessions/$sessionId/gatt-key', body: {
+        'algorithm': 'Ed25519',
+        'public_key': publicKey,
+      });
+
+  Future<Map<String, dynamic>> issueProximityChallenge({
+    required String sessionId,
+    required String qrToken,
+  }) => _request('POST', '/sessions/$sessionId/proximity-challenges', body: {
+        'qr_token': qrToken,
+      });
+
   Future<Map<String, dynamic>> getQr(String sessionId) =>
       _request('GET', '/sessions/$sessionId/qr');
 
   Future<Map<String, dynamic>> verifyAttendance({
     required String qrToken,
     required String bleId,
+    String? challengeId,
+    String? bleSignature,
   }) => _request(
     'POST',
     '/attendance/verify',
@@ -68,6 +85,9 @@ class ApiClient {
       'qr_token': qrToken,
       'ble_id': bleId,
       'ble_challenge': '${DateTime.now().microsecondsSinceEpoch}-${_nonce()}',
+      if (challengeId != null) 'challenge_id': challengeId,
+      if (bleSignature != null) 'ble_signature': bleSignature,
+      if (challengeId != null) 'protocol_version': 1,
     },
   );
 
@@ -75,6 +95,11 @@ class ApiClient {
     final uri = Uri.parse('${baseUrl.replaceFirst(RegExp(r'/$'), '')}/health');
     final response = await http.get(uri).timeout(const Duration(seconds: 5));
     return response.statusCode == 200;
+  }
+
+  Future<String> verificationMode() async {
+    final result = await _request('GET', '/health');
+    return result['ble_verification_mode'] as String? ?? 'prototype';
   }
 
   Future<Map<String, dynamic>> requestFallback(String studentId) =>

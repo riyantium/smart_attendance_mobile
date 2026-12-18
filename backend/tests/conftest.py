@@ -20,6 +20,7 @@ def client(tmp_path: Path):
         SESSION_TTL_SECONDS=3600,
         FALLBACK_TTL_SECONDS=300,
         BLE_VERIFICATION_MODE="prototype",
+        AUTO_CREATE_DB=True,
     )
     with TestClient(create_app(settings)) as test_client:
         yield test_client

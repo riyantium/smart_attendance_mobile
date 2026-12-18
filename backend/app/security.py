@@ -12,6 +12,31 @@ from .config import Settings
 from .models import User
 
 
+def canonical_challenge(*, challenge_id: str, session_id: str, student_id: str,
+                        nonce: str, expires_at: int, protocol_version: int) -> bytes:
+    payload = {
+        "challenge_id": challenge_id,
+        "expires_at": expires_at,
+        "nonce": nonce,
+        "protocol_version": protocol_version,
+        "session_id": session_id,
+        "student_id": student_id,
+    }
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+
+
+def sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def b64url(value: bytes) -> str:
+    return _b64(value)
+
+
+def unb64url(value: str) -> bytes:
+    return _unb64(value)
+
+
 def _b64(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode()
 

@@ -24,6 +24,8 @@ class AttendanceSession(Base):
     opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    faculty_public_key: Mapped[str | None] = mapped_column(String(200))
+    gatt_key_registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     faculty: Mapped[User] = relationship()
 
 
@@ -61,12 +63,15 @@ class AuditLog(Base):
 
 
 class ProximityChallenge(Base):
-    """Reserved schema for future server-issued GATT challenge exchange."""
+    """One-time, server-issued challenge bound to the QR and session."""
     __tablename__ = "proximity_challenges"
     id: Mapped[str] = mapped_column(String(100), primary_key=True)
     session_id: Mapped[str] = mapped_column(ForeignKey("attendance_sessions.id"), nullable=False)
     student_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=False)
     challenge_digest: Mapped[str] = mapped_column(String(128), nullable=False)
+    nonce: Mapped[str] = mapped_column(String(128), nullable=False)
+    qr_token_digest: Mapped[str] = mapped_column(String(128), nullable=False)
+    protocol_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

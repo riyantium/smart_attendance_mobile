@@ -41,6 +41,27 @@ class VerifyRequest(BaseModel):
     qr_token: str
     ble_id: str
     ble_challenge: str = Field(min_length=16)
+    challenge_id: str | None = None
+    ble_signature: str | None = None
+    protocol_version: int = 1
+
+
+class GattKeyRequest(BaseModel):
+    algorithm: str = "Ed25519"
+    public_key: str = Field(min_length=40, max_length=100)
+
+
+class ProximityChallengeRequest(BaseModel):
+    qr_token: str
+
+
+class ProximityChallengeResponse(BaseModel):
+    challenge_id: str
+    session_id: str
+    student_id: str
+    challenge: str
+    expires_at: int
+    protocol_version: int
 
 
 class FallbackRequest(BaseModel):

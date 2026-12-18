@@ -7,9 +7,12 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'ble_protocol.dart';
 import 'diagnostics.dart';
+import 'secure_gatt.dart';
 
 class BleService {
   static const characteristicUuid = '0000a001-0000-1000-8000-00805f9b34fb';
+  static const gattChallengeCharacteristicUuid = '0000a003-0000-1000-8000-00805f9b34fb';
+  static const gattResponseCharacteristicUuid = '0000a004-0000-1000-8000-00805f9b34fb';
 
   BleService({DiagnosticLog? log}) : log = log ?? DiagnosticLog();
 
@@ -23,6 +26,8 @@ class BleService {
   String? lastMatchedDeviceId;
   String? lastMatchedServiceUuid;
   int? lastMatchedRssi;
+  BluetoothDevice? _lastMatchedDevice;
+  final Map<String, List<int>> _gattFrames = {};
 
   bool get isScanning => _scanning || FlutterBluePlus.isScanningNow;
   bool get isAdvertising => _advertising;
@@ -55,7 +60,8 @@ class BleService {
     log.add('permissions granted');
   }
 
-  Future<void> advertise(String serviceUuid, {String? sessionId}) async {
+  Future<void> advertise(String serviceUuid, {String? sessionId,
+      Future<String> Function(Uint8List challenge)? signChallenge}) async {
     if (_advertising) await stopAdvertising();
     final localName = sessionId == null
         ? BleProtocol.defaultAdvertisingName
@@ -103,19 +109,66 @@ class BleService {
         }
       });
 
+      final characteristics = <peripheral.BleCharacteristic>[
+        peripheral.BleCharacteristic(
+          uuid: characteristicUuid,
+          properties: [peripheral.CharacteristicProperties.read.index],
+          permissions: [peripheral.AttributePermissions.readable.index],
+          descriptors: null,
+          value: Uint8List.fromList('attendance'.codeUnits),
+        ),
+      ];
+      if (signChallenge != null) {
+        characteristics.addAll([
+          peripheral.BleCharacteristic(
+            uuid: gattChallengeCharacteristicUuid,
+            properties: [
+              peripheral.CharacteristicProperties.write.index,
+              peripheral.CharacteristicProperties.writeWithoutResponse.index,
+            ],
+            permissions: [peripheral.AttributePermissions.writeable.index],
+            descriptors: null,
+          ),
+          peripheral.BleCharacteristic(
+            uuid: gattResponseCharacteristicUuid,
+            properties: [
+              peripheral.CharacteristicProperties.read.index,
+              peripheral.CharacteristicProperties.notify.index,
+            ],
+            permissions: [peripheral.AttributePermissions.readable.index],
+            descriptors: null,
+            value: Uint8List(0),
+          ),
+        ]);
+        peripheral.BlePeripheral.setWriteRequestCallback((deviceId, characteristicId, offset, value) {
+          if (characteristicId != gattChallengeCharacteristicUuid || value == null || offset != 0) {
+            return peripheral.WriteRequestResult(value: value, offset: offset, status: 0);
+          }
+          final frame = GattFrames.accept(_gattFrames, deviceId, value);
+          if (frame == null) return peripheral.WriteRequestResult(value: value, offset: offset, status: 0);
+          unawaited(() async {
+            try {
+              final signature = await signChallenge(frame);
+              final response = GattFrames.encode(Uint8List.fromList(signature.codeUnits));
+              for (final chunk in response) {
+                await peripheral.BlePeripheral.updateCharacteristic(
+                  characteristicId: gattResponseCharacteristicUuid,
+                  value: chunk,
+                  deviceId: deviceId,
+                );
+              }
+            } catch (error) {
+              log.add('secure GATT response failed: $error');
+            }
+          }());
+          return peripheral.WriteRequestResult(value: value, offset: offset, status: 0);
+        });
+      }
       await peripheral.BlePeripheral.addService(
         peripheral.BleService(
           uuid: serviceUuid,
           primary: true,
-          characteristics: [
-            peripheral.BleCharacteristic(
-              uuid: characteristicUuid,
-              properties: [peripheral.CharacteristicProperties.read.index],
-              permissions: [peripheral.AttributePermissions.readable.index],
-              descriptors: null,
-              value: Uint8List.fromList('attendance'.codeUnits),
-            ),
-          ],
+          characteristics: characteristics,
         ),
       ).timeout(const Duration(seconds: 10));
       await peripheral.BlePeripheral.startAdvertising(
@@ -232,6 +285,7 @@ class BleService {
           );
           if (matches) {
             found.add(result.device.remoteId.str);
+            _lastMatchedDevice = result.device;
             lastMatchedDeviceId = BleProtocol.redactIdentifier(
               result.device.remoteId.str,
             );
@@ -285,6 +339,48 @@ class BleService {
     }
   }
 
+  /// Connects to the matched session beacon, sends the server-issued challenge
+  /// over the secure characteristic, and returns the faculty signature. This
+  /// is intentionally separate from [scan], which remains discovery-only.
+  Future<String> secureGattExchange({
+    required String serviceUuid,
+    required String challenge,
+  }) async {
+    await scan(serviceUuid);
+    final device = _lastMatchedDevice;
+    if (device == null) throw StateError('No secure GATT beacon was matched.');
+    StreamSubscription<List<int>>? subscription;
+    try {
+      await device.connect(timeout: const Duration(seconds: 10), license: License.free);
+      final services = await device.discoverServices(timeout: 10);
+      final service = services.firstWhere((item) => item.uuid.str.toLowerCase() == serviceUuid.toLowerCase());
+      final challengeCharacteristic = service.characteristics.firstWhere(
+        (item) => item.uuid.str.toLowerCase() == gattChallengeCharacteristicUuid,
+      );
+      final responseCharacteristic = service.characteristics.firstWhere(
+        (item) => item.uuid.str.toLowerCase() == gattResponseCharacteristicUuid,
+      );
+      final complete = Completer<String>();
+      subscription = responseCharacteristic.onValueReceived.listen((value) {
+        final frame = GattFrames.accept(_gattFrames, device.remoteId.str, Uint8List.fromList(value));
+        if (frame != null && !complete.isCompleted) complete.complete(String.fromCharCodes(frame));
+      });
+      await responseCharacteristic.setNotifyValue(true);
+      for (final frame in GattFrames.encode(SecureGatt.challengeBytes(challenge))) {
+        await challengeCharacteristic.write(frame, timeout: 10);
+      }
+      final signature = await complete.future.timeout(const Duration(seconds: 10));
+      return signature;
+    } finally {
+      await subscription?.cancel();
+      try {
+        await device.disconnect(timeout: 5);
+      } catch (error) {
+        log.add('secure GATT disconnect failed: $error');
+      }
+    }
+  }
+
   Future<void> stopScanning() async {
     if (!_scanning && !FlutterBluePlus.isScanningNow) return;
     _scanCancellationRequested = true;
@@ -310,5 +406,35 @@ class BleService {
       if (_advertising) await stopAdvertising();
     } catch (_) {}
     log.dispose();
+  }
+}
+
+/// Small application framing layer. It avoids relying on a negotiated MTU and
+/// makes partial Android write callbacks harmless. Header: SA, version, total,
+/// index. Payload chunks are <=18 bytes for the default 23-byte ATT MTU.
+class GattFrames {
+  static const _header = 5;
+  static List<Uint8List> encode(Uint8List payload) {
+    const size = 18;
+    final total = (payload.length / size).ceil();
+    if (total == 0 || total > 255) throw ArgumentError('GATT payload too large');
+    return List.generate(total, (index) {
+      final start = index * size;
+      final end = (start + size).clamp(0, payload.length);
+      return Uint8List.fromList([0x53, 0x41, 1, total, index, ...payload.sublist(start, end)]);
+    });
+  }
+
+  static Uint8List? accept(Map<String, List<int>> buffers, String deviceId, Uint8List frame) {
+    if (frame.length < _header || frame[0] != 0x53 || frame[1] != 0x41 || frame[2] != 1) return null;
+    final total = frame[3];
+    final index = frame[4];
+    if (total == 0 || index >= total) return null;
+    final key = '$deviceId:$total';
+    final buffer = buffers.putIfAbsent(key, () => <int>[]);
+    buffer.addAll(frame.sublist(_header));
+    if (index + 1 != total) return null;
+    buffers.remove(key);
+    return Uint8List.fromList(buffer);
   }
 }

@@ -4,6 +4,7 @@
 
 import 'dart:convert';
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -13,6 +14,7 @@ import 'api_client.dart';
 import 'ble_protocol.dart';
 import 'ble_service.dart';
 import 'diagnostics_page.dart';
+import 'secure_gatt.dart';
 
 void main() => runApp(const AttendanceApp());
 
@@ -44,11 +46,13 @@ class _AttendanceHomeState extends State<AttendanceHome> {
   final bleId = TextEditingController();
   ApiClient? api;
   final ble = BleService();
+  final secureGatt = SecureGatt();
   Map<String, dynamic>? user;
   Map<String, dynamic>? session;
   String status = 'Configure the API URL, then choose a role.';
   bool advertising = false;
   bool scanning = false;
+  String verificationMode = 'prototype';
   String? detectedBleId;
   String? fallbackCodeId;
   final fallbackCode = TextEditingController();
@@ -60,6 +64,7 @@ class _AttendanceHomeState extends State<AttendanceHome> {
   Future<void> login(String id) async {
     try {
       final result = await client.login(id);
+      verificationMode = await client.verificationMode();
       setState(() => user = result);
       setStatus('Logged in as ${result['name']} (${result['role']}).');
     } catch (e) {
@@ -74,9 +79,21 @@ class _AttendanceHomeState extends State<AttendanceHome> {
       bleId.text = result['ble_id'] as String;
       await refreshQr();
       try {
+        final sessionId = session!['session_id'] as String;
+        Future<String> sign(Uint8List challenge) => secureGatt.signChallenge(
+              sessionId,
+              base64UrlEncode(challenge).replaceAll('=', ''),
+            );
+        if (verificationMode == 'secure_gatt') {
+          await client.registerGattKey(
+            sessionId: sessionId,
+            publicKey: await secureGatt.publicKey(sessionId),
+          );
+        }
         await ble.advertise(
           bleId.text,
-          sessionId: session!['session_id'] as String,
+          sessionId: sessionId,
+          signChallenge: verificationMode == 'secure_gatt' ? sign : null,
         );
         advertising = true;
         setStatus('Session started. Teacher BLE advertising is active.');
@@ -127,14 +144,34 @@ class _AttendanceHomeState extends State<AttendanceHome> {
   }
 
   Future<void> verify() async {
-    if (detectedBleId == null || detectedBleId != bleId.text.trim()) {
+    if (verificationMode == 'prototype' &&
+        (detectedBleId == null || detectedBleId != bleId.text.trim())) {
       setStatus('Scan BLE near the teacher phone before verifying.');
       return;
     }
     try {
+      String? challengeId;
+      String? signature;
+      if (verificationMode == 'secure_gatt') {
+        final qrBody = jsonDecode(utf8.decode(base64Url.decode(
+          base64Url.normalize(qrToken.text.split('.').first),
+        ))) as Map<String, dynamic>;
+        final challenge = await client.issueProximityChallenge(
+          sessionId: qrBody['session_id'] as String,
+          qrToken: qrToken.text.trim(),
+        );
+        SecureGatt.decodeChallenge(challenge['challenge'] as String);
+        signature = await ble.secureGattExchange(
+          serviceUuid: bleId.text.trim(),
+          challenge: challenge['challenge'] as String,
+        );
+        challengeId = challenge['challenge_id'] as String;
+      }
       final result = await client.verifyAttendance(
         qrToken: qrToken.text.trim(),
         bleId: bleId.text.trim(),
+        challengeId: challengeId,
+        bleSignature: signature,
       );
       setStatus(
         'Attendance result: ${result['status']} via ${result['method']}.',

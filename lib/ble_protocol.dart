@@ -19,9 +19,9 @@ class BleProtocol {
     compact = compact.replaceAll('-', '');
     if (!RegExp(r'^[0-9a-f]+$').hasMatch(compact)) return value.trim().toLowerCase();
     if (compact.length == 4) {
-      compact = '0000$compact00001000800000805f9b34fb';
+      compact = '0000${compact}00001000800000805f9b34fb';
     } else if (compact.length == 8) {
-      compact = '$compact00001000800000805f9b34fb';
+      compact = '${compact}00001000800000805f9b34fb';
     }
     if (compact.length != 32) return value.trim().toLowerCase();
     return '${compact.substring(0, 8)}-${compact.substring(8, 12)}-'

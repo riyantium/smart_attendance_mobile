@@ -534,10 +534,12 @@ class BleService {
             : missingEntry;
         throw StateError('$detail Discovered: ${_uuidList(_lastDiscoveredCharacteristics)}');
       }
+      final secureChallengeCharacteristic = challengeCharacteristic!;
+      final secureResponseCharacteristic = responseCharacteristic!;
 
       _gattFrames.removeWhere((key, _) => key.startsWith('${device.remoteId.str}:'));
       final complete = Completer<String>();
-      subscription = responseCharacteristic.onValueReceived.listen((value) {
+      subscription = secureResponseCharacteristic.onValueReceived.listen((value) {
         final frame = GattFrames.accept(
           _gattFrames,
           device.remoteId.str,
@@ -545,14 +547,14 @@ class BleService {
         );
         if (frame != null && !complete.isCompleted) complete.complete(String.fromCharCodes(frame));
       });
-      final subscribed = await responseCharacteristic.setNotifyValue(true, timeout: 10);
+      final subscribed = await secureResponseCharacteristic.setNotifyValue(true, timeout: 10);
       _gattLog('notification subscription ${subscribed ? 'enabled' : 'failed'}', stopwatch);
       if (!subscribed) throw StateError('Secure GATT response notification subscription failed.');
       final frames = GattFrames.encode(SecureGatt.challengeBytes(challenge));
       _gattLog('sending challenge in ${frames.length} frames '
           '(max ${GattFrames.maxFrameBytes} bytes/frame)', stopwatch);
       for (var index = 0; index < frames.length; index++) {
-        await challengeCharacteristic.write(frames[index], timeout: 10);
+        await secureChallengeCharacteristic.write(frames[index], timeout: 10);
         _gattLog('challenge frame ${index + 1}/${frames.length} acknowledged', stopwatch);
       }
       _secureGattStatus = 'challenge sent; waiting for faculty signature';

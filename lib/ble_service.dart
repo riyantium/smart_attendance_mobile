@@ -27,10 +27,34 @@ class BleService {
   String? lastMatchedServiceUuid;
   int? lastMatchedRssi;
   BluetoothDevice? _lastMatchedDevice;
-  final Map<String, List<int>> _gattFrames = {};
+  final Map<String, GattFrameAssembly> _gattFrames = {};
+  bool _secureGattReady = false;
+  String _secureGattStatus = 'not initialized';
+  String _secureGattRegistrationStatus = 'not observed';
+  int? _lastGattMtu;
+  List<String> _lastDiscoveredServices = const [];
+  List<String> _lastDiscoveredCharacteristics = const [];
 
   bool get isScanning => _scanning || FlutterBluePlus.isScanningNow;
   bool get isAdvertising => _advertising;
+  bool get secureGattReady => _secureGattReady;
+  String get secureGattStatus => _secureGattStatus;
+  String get secureGattRegistrationStatus => _secureGattRegistrationStatus;
+  int? get lastGattMtu => _lastGattMtu;
+  List<String> get lastDiscoveredServices => _lastDiscoveredServices;
+  List<String> get lastDiscoveredCharacteristics => _lastDiscoveredCharacteristics;
+
+  void setSecureGattRegistrationStatus(String status) {
+    _secureGattRegistrationStatus = status;
+    log.add('secure GATT faculty key registration: $status');
+  }
+
+  void _gattLog(String message, Stopwatch stopwatch) {
+    log.add('secure GATT ${stopwatch.elapsedMilliseconds}ms $message');
+  }
+
+  String _uuidList(Iterable<String> values) =>
+      values.map(BleProtocol.normalizeUuid).join(', ');
 
   Future<Map<Permission, PermissionStatus>> permissionStatus() async => {
     Permission.bluetoothScan: await Permission.bluetoothScan.status,
@@ -63,6 +87,9 @@ class BleService {
   Future<void> advertise(String serviceUuid, {String? sessionId,
       Future<String> Function(Uint8List challenge)? signChallenge}) async {
     if (_advertising) await stopAdvertising();
+    _secureGattReady = false;
+    _secureGattStatus = signChallenge == null ? 'advertising-only' : 'initializing';
+    _gattFrames.clear();
     final localName = sessionId == null
         ? BleProtocol.defaultAdvertisingName
         : BleProtocol.advertisingName(sessionId);
@@ -97,6 +124,27 @@ class BleService {
       await peripheral.BlePeripheral.clearServices().timeout(
         const Duration(seconds: 5),
       );
+      final serviceRegistered = Completer<void>();
+      peripheral.BlePeripheral.setServiceAddedCallback((addedUuid, error) {
+        if (!BleProtocol.uuidEquals(addedUuid, serviceUuid)) return;
+        if (error != null) {
+          if (!serviceRegistered.isCompleted) {
+            serviceRegistered.completeError(
+              StateError('BLE service registration failed: $error'),
+            );
+          }
+        } else if (!serviceRegistered.isCompleted) {
+          serviceRegistered.complete();
+        }
+      });
+      peripheral.BlePeripheral.setConnectionStateChangeCallback((deviceId, connected) {
+        log.add('secure GATT connection ${BleProtocol.redactIdentifier(deviceId)} '
+            '${connected ? 'connected' : 'disconnected'}');
+        if (!connected) _gattFrames.removeWhere((key, _) => key.startsWith('$deviceId:'));
+      });
+      peripheral.BlePeripheral.setMtuChangeCallback((deviceId, mtu) {
+        log.add('secure GATT faculty MTU $mtu for ${BleProtocol.redactIdentifier(deviceId)}');
+      });
       final advertisingStarted = Completer<void>();
       peripheral.BlePeripheral.setAdvertisingStatusUpdateCallback((on, error) {
         if (advertisingStarted.isCompleted) return;
@@ -141,22 +189,35 @@ class BleService {
           ),
         ]);
         peripheral.BlePeripheral.setWriteRequestCallback((deviceId, characteristicId, offset, value) {
-          if (characteristicId != gattChallengeCharacteristicUuid || value == null || offset != 0) {
+          if (!BleProtocol.uuidEquals(characteristicId, gattChallengeCharacteristicUuid) ||
+              value == null || offset != 0) {
             return peripheral.WriteRequestResult(value: value, offset: offset, status: 0);
           }
           final frame = GattFrames.accept(_gattFrames, deviceId, value);
           if (frame == null) return peripheral.WriteRequestResult(value: value, offset: offset, status: 0);
+          log.add('secure GATT challenge reassembled for ${BleProtocol.redactIdentifier(deviceId)}');
           unawaited(() async {
             try {
+              log.add('secure GATT signature generation started');
               final signature = await signChallenge(frame);
+              log.add('secure GATT signature generation succeeded');
               final response = GattFrames.encode(Uint8List.fromList(signature.codeUnits));
-              for (final chunk in response) {
+              log.add('secure GATT sending ${response.length} response frames '
+                  '(max ${GattFrames.maxFrameBytes} bytes/frame)');
+              for (var index = 0; index < response.length; index++) {
                 await peripheral.BlePeripheral.updateCharacteristic(
                   characteristicId: gattResponseCharacteristicUuid,
-                  value: chunk,
+                  value: response[index],
                   deviceId: deviceId,
                 );
+                // ble_peripheral_plus posts notifications asynchronously. A
+                // short interval prevents adjacent ATT notifications from
+                // being dropped on Android 23-byte MTU connections.
+                if (index + 1 < response.length) {
+                  await Future<void>.delayed(const Duration(milliseconds: 25));
+                }
               }
+              log.add('secure GATT response frames sent');
             } catch (error) {
               log.add('secure GATT response failed: $error');
             }
@@ -171,6 +232,18 @@ class BleService {
           characteristics: characteristics,
         ),
       ).timeout(const Duration(seconds: 10));
+      await serviceRegistered.future.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () => throw TimeoutException(
+          'BLE service registration did not complete for ${BleProtocol.normalizeUuid(serviceUuid)}.',
+        ),
+      );
+      _secureGattReady = signChallenge != null;
+      _secureGattStatus = signChallenge == null
+          ? 'service registered; discovery-only'
+          : 'service and secure characteristics registered';
+      log.add('BLE service registered ${BleProtocol.normalizeUuid(serviceUuid)}'
+          '${signChallenge == null ? '' : ' with read/write/notify GATT characteristics'}');
       await peripheral.BlePeripheral.startAdvertising(
         services: [serviceUuid],
         localName: localName,
@@ -183,12 +256,15 @@ class BleService {
       );
       _advertising = true;
       lastError = null;
-      log.add('advertising active ($localName)');
+      log.add('advertising active and connectable ($localName); '
+          'secure GATT ready=$_secureGattReady');
     } catch (error, stack) {
       lastError = error.toString();
       log.add('advertising failed: $error');
       log.add(stack.toString().split('\n').first);
       _advertising = false;
+      _secureGattReady = false;
+      _secureGattStatus = 'failed: $error';
       await _cleanupAdvertisingAfterFailure();
       rethrow;
     }
@@ -227,6 +303,9 @@ class BleService {
       rethrow;
     } finally {
       _advertising = false;
+      _secureGattReady = false;
+      _secureGattStatus = 'stopped';
+      _gattFrames.clear();
     }
   }
 
@@ -237,9 +316,14 @@ class BleService {
     final operation = ++_scanGeneration;
     _scanning = true;
     _scanCancellationRequested = false;
+    _lastMatchedDevice = null;
+    lastMatchedDeviceId = null;
+    lastMatchedServiceUuid = null;
+    lastMatchedRssi = null;
     StreamSubscription<List<ScanResult>>? subscription;
     final found = <String>{};
     final seen = <String>[];
+    var stopRequestedAfterMatch = false;
     try {
       await requestPermissions([
         Permission.bluetoothScan,
@@ -291,6 +375,11 @@ class BleService {
             );
             lastMatchedServiceUuid = serviceUuid;
             lastMatchedRssi = result.rssi;
+            if (!stopRequestedAfterMatch) {
+              stopRequestedAfterMatch = true;
+              log.add('scan matched target; stopping scan promptly');
+              unawaited(FlutterBluePlus.stopScan());
+            }
           }
         }
       });
@@ -346,38 +435,153 @@ class BleService {
     required String serviceUuid,
     required String challenge,
   }) async {
+    final stopwatch = Stopwatch()..start();
+    _secureGattStatus = 'scanning for secure GATT device';
+    _gattLog('exchange started for service ${BleProtocol.normalizeUuid(serviceUuid)}', stopwatch);
     await scan(serviceUuid);
     final device = _lastMatchedDevice;
-    if (device == null) throw StateError('No secure GATT beacon was matched.');
+    if (device == null) {
+      const message = 'Secure GATT scan matched no connectable device.';
+      _secureGattStatus = message;
+      _gattLog(message, stopwatch);
+      throw StateError(message);
+    }
     StreamSubscription<List<int>>? subscription;
     try {
-      await device.connect(timeout: const Duration(seconds: 10), license: License.nonprofit);
-      final services = await device.discoverServices(timeout: 10);
-      final service = services.firstWhere((item) => item.uuid.str.toLowerCase() == serviceUuid.toLowerCase());
-      final challengeCharacteristic = service.characteristics.firstWhere(
-        (item) => item.uuid.str.toLowerCase() == gattChallengeCharacteristicUuid,
+      _secureGattStatus = 'connecting';
+      _gattLog('connecting to ${BleProtocol.redactIdentifier(device.remoteId.str)}', stopwatch);
+      await device.connect(
+        timeout: const Duration(seconds: 10),
+        license: License.nonprofit,
+        mtu: 512,
       );
-      final responseCharacteristic = service.characteristics.firstWhere(
-        (item) => item.uuid.str.toLowerCase() == gattResponseCharacteristicUuid,
+      _lastGattMtu = device.mtuNow;
+      _secureGattStatus = 'connected; MTU $_lastGattMtu';
+      _gattLog('connected; negotiated MTU $_lastGattMtu, max ATT value ${(_lastGattMtu ?? 23) - 3}', stopwatch);
+
+      var services = await device.discoverServices(timeout: 10);
+      _lastDiscoveredServices = services.map((item) => item.uuid.str128).toList(growable: false);
+      _lastDiscoveredCharacteristics = services
+          .expand((item) => item.characteristics)
+          .map((item) => item.uuid.str128)
+          .toList(growable: false);
+      _gattLog('discovered services=${_uuidList(_lastDiscoveredServices)} '
+          'characteristics=${_uuidList(_lastDiscoveredCharacteristics)}', stopwatch);
+
+      BluetoothService? service;
+      for (final candidate in services) {
+        if (BleProtocol.uuidEquals(candidate.uuid.str128, serviceUuid)) {
+          service = candidate;
+          break;
+        }
+      }
+      BluetoothCharacteristic? challengeCharacteristic;
+      BluetoothCharacteristic? responseCharacteristic;
+      if (service != null) {
+        for (final candidate in service.characteristics) {
+          if (BleProtocol.uuidEquals(candidate.uuid.str128, gattChallengeCharacteristicUuid)) {
+            challengeCharacteristic = candidate;
+          }
+          if (BleProtocol.uuidEquals(candidate.uuid.str128, gattResponseCharacteristicUuid)) {
+            responseCharacteristic = candidate;
+          }
+        }
+      }
+
+      // Android can return a stale cached GATT table after the faculty phone
+      // replaces discovery-only services with secure characteristics. Refresh
+      // once, then fail with an actionable error instead of Bad state: No element.
+      if (service == null || challengeCharacteristic == null || responseCharacteristic == null) {
+        _gattLog('required GATT entries missing; refreshing Android GATT cache', stopwatch);
+        try {
+          await device.clearGattCache().timeout(const Duration(seconds: 5));
+          services = await device.discoverServices(timeout: 10);
+          _lastDiscoveredServices = services.map((item) => item.uuid.str128).toList(growable: false);
+          _lastDiscoveredCharacteristics = services
+              .expand((item) => item.characteristics)
+              .map((item) => item.uuid.str128)
+              .toList(growable: false);
+          service = null;
+          challengeCharacteristic = null;
+          responseCharacteristic = null;
+          for (final candidate in services) {
+            if (BleProtocol.uuidEquals(candidate.uuid.str128, serviceUuid)) {
+              service = candidate;
+              for (final characteristic in candidate.characteristics) {
+                if (BleProtocol.uuidEquals(characteristic.uuid.str128, gattChallengeCharacteristicUuid)) {
+                  challengeCharacteristic = characteristic;
+                }
+                if (BleProtocol.uuidEquals(characteristic.uuid.str128, gattResponseCharacteristicUuid)) {
+                  responseCharacteristic = characteristic;
+                }
+              }
+              break;
+            }
+          }
+          _gattLog('after cache refresh services=${_uuidList(_lastDiscoveredServices)} '
+              'characteristics=${_uuidList(_lastDiscoveredCharacteristics)}', stopwatch);
+        } catch (error) {
+          _gattLog('GATT cache refresh failed: $error', stopwatch);
+        }
+      }
+      final missingEntry = GattDiscovery.missingEntry(
+        serviceFound: service != null,
+        characteristics: service?.characteristics.map((item) => item.uuid.str128) ?? const [],
       );
+      if (missingEntry != null) {
+        final detail = service == null
+            ? '$missingEntry Expected ${BleProtocol.normalizeUuid(serviceUuid)}.'
+            : missingEntry;
+        throw StateError('$detail Discovered: ${_uuidList(_lastDiscoveredCharacteristics)}');
+      }
+
+      _gattFrames.removeWhere((key, _) => key.startsWith('${device.remoteId.str}:'));
       final complete = Completer<String>();
       subscription = responseCharacteristic.onValueReceived.listen((value) {
-        final frame = GattFrames.accept(_gattFrames, device.remoteId.str, Uint8List.fromList(value));
+        final frame = GattFrames.accept(
+          _gattFrames,
+          device.remoteId.str,
+          Uint8List.fromList(value),
+        );
         if (frame != null && !complete.isCompleted) complete.complete(String.fromCharCodes(frame));
       });
-      await responseCharacteristic.setNotifyValue(true);
-      for (final frame in GattFrames.encode(SecureGatt.challengeBytes(challenge))) {
-        await challengeCharacteristic.write(frame, timeout: 10);
+      final subscribed = await responseCharacteristic.setNotifyValue(true, timeout: 10);
+      _gattLog('notification subscription ${subscribed ? 'enabled' : 'failed'}', stopwatch);
+      if (!subscribed) throw StateError('Secure GATT response notification subscription failed.');
+      final frames = GattFrames.encode(SecureGatt.challengeBytes(challenge));
+      _gattLog('sending challenge in ${frames.length} frames '
+          '(max ${GattFrames.maxFrameBytes} bytes/frame)', stopwatch);
+      for (var index = 0; index < frames.length; index++) {
+        await challengeCharacteristic.write(frames[index], timeout: 10);
+        _gattLog('challenge frame ${index + 1}/${frames.length} acknowledged', stopwatch);
       }
-      final signature = await complete.future.timeout(const Duration(seconds: 10));
+      _secureGattStatus = 'challenge sent; waiting for faculty signature';
+      _gattLog('waiting for signature response', stopwatch);
+      final signature = await complete.future.timeout(
+        const Duration(seconds: 12),
+        onTimeout: () => throw TimeoutException(
+          'Secure GATT signature response timed out after notification subscription.',
+        ),
+      );
+      if (signature.isEmpty) throw StateError('Secure GATT returned an empty signature.');
+      _secureGattStatus = 'signature received';
+      _gattLog('signature response reassembled successfully', stopwatch);
       return signature;
+    } catch (error, stack) {
+      lastError = error.toString();
+      _secureGattStatus = 'failed: $error';
+      _gattLog('exchange failed: $error', stopwatch);
+      log.add(stack.toString().split('\n').first);
+      rethrow;
     } finally {
       await subscription?.cancel();
+      _gattFrames.removeWhere((key, _) => key.startsWith('${device.remoteId.str}:'));
       try {
         await device.disconnect(timeout: 5);
       } catch (error) {
-        log.add('secure GATT disconnect failed: $error');
+        _gattLog('disconnect failed: $error', stopwatch);
       }
+      _gattLog('exchange lifecycle ended', stopwatch);
     }
   }
 
@@ -409,32 +613,113 @@ class BleService {
   }
 }
 
-/// Small application framing layer. It avoids relying on a negotiated MTU and
-/// makes partial Android write callbacks harmless. Header: SA, version, total,
-/// index. Payload chunks are <=18 bytes for the default 23-byte ATT MTU.
+/// Small application framing layer. It deliberately fits the default Android
+/// ATT value size: MTU 23 minus the 3-byte ATT header is 20 bytes. The six-byte
+/// frame header leaves 14 payload bytes, so the exchange is safe before MTU
+/// negotiation and does not depend on long-write support in the peripheral.
 class GattFrames {
-  static const _header = 5;
-  static List<Uint8List> encode(Uint8List payload) {
-    const size = 18;
+  static const _header = 6;
+  static const maxFrameBytes = 20;
+  static const maxPayloadBytes = maxFrameBytes - _header;
+  static int _nextMessageId = 0;
+
+  static List<Uint8List> encode(Uint8List payload, {int? messageId}) {
+    final id = messageId ?? ((_nextMessageId++) & 0xff);
+    const size = maxPayloadBytes;
     final total = (payload.length / size).ceil();
     if (total == 0 || total > 255) throw ArgumentError('GATT payload too large');
     return List.generate(total, (index) {
       final start = index * size;
       final end = (start + size).clamp(0, payload.length);
-      return Uint8List.fromList([0x53, 0x41, 1, total, index, ...payload.sublist(start, end)]);
+      return Uint8List.fromList([
+        0x53,
+        0x41,
+        1,
+        id,
+        total,
+        index,
+        ...payload.sublist(start, end),
+      ]);
     });
   }
 
-  static Uint8List? accept(Map<String, List<int>> buffers, String deviceId, Uint8List frame) {
+  static Uint8List? accept(
+    Map<String, GattFrameAssembly> buffers,
+    String deviceId,
+    Uint8List frame,
+  ) {
+    purge(buffers);
     if (frame.length < _header || frame[0] != 0x53 || frame[1] != 0x41 || frame[2] != 1) return null;
-    final total = frame[3];
-    final index = frame[4];
+    final messageId = frame[3];
+    final total = frame[4];
+    final index = frame[5];
     if (total == 0 || index >= total) return null;
-    final key = '$deviceId:$total';
-    final buffer = buffers.putIfAbsent(key, () => <int>[]);
-    buffer.addAll(frame.sublist(_header));
-    if (index + 1 != total) return null;
+    final key = '$deviceId:$messageId';
+    final buffer = buffers.putIfAbsent(key, () => GattFrameAssembly(total));
+    if (buffer.total != total) {
+      buffers.remove(key);
+      return null;
+    }
+    final chunk = Uint8List.fromList(frame.sublist(_header));
+    final previous = buffer.chunks[index];
+    if (previous != null) {
+      if (!_sameBytes(previous, chunk)) buffers.remove(key);
+      return null;
+    }
+    buffer.chunks[index] = chunk;
+    if (buffer.chunks.length != total) return null;
+    final output = <int>[];
+    for (var part = 0; part < total; part++) {
+      final value = buffer.chunks[part];
+      if (value == null) return null;
+      output.addAll(value);
+    }
     buffers.remove(key);
-    return Uint8List.fromList(buffer);
+    return Uint8List.fromList(output);
+  }
+
+  static void purge(
+    Map<String, GattFrameAssembly> buffers, {
+    Duration maxAge = const Duration(seconds: 15),
+  }) {
+    final cutoff = DateTime.now().subtract(maxAge);
+    buffers.removeWhere((_, value) => value.createdAt.isBefore(cutoff));
+  }
+
+  static bool _sameBytes(List<int> left, List<int> right) {
+    if (left.length != right.length) return false;
+    for (var index = 0; index < left.length; index++) {
+      if (left[index] != right[index]) return false;
+    }
+    return true;
+  }
+}
+
+class GattFrameAssembly {
+  GattFrameAssembly(this.total);
+  final int total;
+  final DateTime createdAt = DateTime.now();
+  final Map<int, Uint8List> chunks = {};
+}
+
+class GattDiscovery {
+  static String? missingEntry({
+    required bool serviceFound,
+    required Iterable<String> characteristics,
+  }) {
+    if (!serviceFound) {
+      return 'Secure GATT session service is missing.';
+    }
+    if (!characteristics.any((uuid) =>
+        BleProtocol.uuidEquals(uuid, BleService.gattChallengeCharacteristicUuid))) {
+      return 'Secure GATT challenge characteristic '
+          '${BleProtocol.normalizeUuid(BleService.gattChallengeCharacteristicUuid)} is missing.';
+    }
+    if (!characteristics.any((uuid) =>
+        BleProtocol.uuidEquals(uuid, BleService.gattResponseCharacteristicUuid))) {
+      return 'Secure GATT response characteristic '
+          '${BleProtocol.normalizeUuid(BleService.gattResponseCharacteristicUuid)} is missing.';
+    }
+    return null;
   }
 }

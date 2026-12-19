@@ -10,6 +10,28 @@ class BleProtocol {
   static const testAdvertisingName = 'SA-TEST';
   static const defaultAdvertisingName = 'SA-ATT';
 
+  /// Returns the canonical 128-bit form used for comparisons across Android
+  /// BLE APIs, which may report the same UUID as `a003`, `0xA003`, or a full
+  /// Bluetooth base UUID.
+  static String normalizeUuid(String value) {
+    var compact = value.trim().toLowerCase().replaceAll('{', '').replaceAll('}', '');
+    if (compact.startsWith('0x')) compact = compact.substring(2);
+    compact = compact.replaceAll('-', '');
+    if (!RegExp(r'^[0-9a-f]+$').hasMatch(compact)) return value.trim().toLowerCase();
+    if (compact.length == 4) {
+      compact = '0000$compact00001000800000805f9b34fb';
+    } else if (compact.length == 8) {
+      compact = '$compact00001000800000805f9b34fb';
+    }
+    if (compact.length != 32) return value.trim().toLowerCase();
+    return '${compact.substring(0, 8)}-${compact.substring(8, 12)}-'
+        '${compact.substring(12, 16)}-${compact.substring(16, 20)}-'
+        '${compact.substring(20)}';
+  }
+
+  static bool uuidEquals(String left, String right) =>
+      normalizeUuid(left) == normalizeUuid(right);
+
   static String advertisingName(String sessionId) {
     final compact = sessionId
         .replaceAll(RegExp(r'[^A-Za-z0-9]'), '')
@@ -61,9 +83,9 @@ class BleProtocol {
     String? advertisedName,
     String? expectedName,
   }) {
-    final expected = expectedServiceUuid.toLowerCase();
+    final expected = normalizeUuid(expectedServiceUuid);
     final serviceMatch = advertisedServiceUuids.any(
-      (uuid) => uuid.toLowerCase() == expected,
+      (uuid) => normalizeUuid(uuid) == expected,
     );
     final nameMatch = expectedName != null && advertisedName == expectedName;
     return serviceMatch || nameMatch;

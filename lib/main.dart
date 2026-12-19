@@ -85,10 +85,16 @@ class _AttendanceHomeState extends State<AttendanceHome> {
               base64UrlEncode(challenge).replaceAll('=', ''),
             );
         if (verificationMode == 'secure_gatt') {
-          await client.registerGattKey(
-            sessionId: sessionId,
-            publicKey: await secureGatt.publicKey(sessionId),
-          );
+          try {
+            await client.registerGattKey(
+              sessionId: sessionId,
+              publicKey: await secureGatt.publicKey(sessionId),
+            );
+            ble.setSecureGattRegistrationStatus('registered for current session');
+          } catch (error) {
+            ble.setSecureGattRegistrationStatus('failed: $error');
+            rethrow;
+          }
         }
         await ble.advertise(
           bleId.text,

@@ -27,6 +27,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
   String adapter = 'checking';
   String hardware = 'checking';
   String backend = 'not tested';
+  String verificationMode = 'unknown';
   Map<Permission, PermissionStatus> permissions = const {};
   bool refreshing = false;
   bool testAdvertising = false;
@@ -71,6 +72,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
       if (widget.api != null) {
         try {
           backend = await widget.api!.health() ? 'reachable' : 'unhealthy';
+          verificationMode = await widget.api!.verificationMode();
         } catch (error) {
           backend = 'unreachable';
           widget.ble.log.add('backend health failed: $error');
@@ -171,6 +173,15 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
           ),
           Text('Scanning: ${widget.ble.isScanning ? 'active' : 'inactive'}'),
           Text('Backend: $backend'),
+          Text('Secure GATT mode: $verificationMode'),
+          Text('Faculty GATT registration: ${widget.ble.secureGattRegistrationStatus}'),
+          Text('Secure GATT readiness: ${widget.ble.secureGattStatus}'),
+          Text('Expected service: ${BleProtocol.normalizeUuid(widget.ble.lastMatchedServiceUuid ?? 'session UUID from QR')}'),
+          Text('Expected challenge characteristic: ${BleProtocol.normalizeUuid(BleService.gattChallengeCharacteristicUuid)}'),
+          Text('Expected response characteristic: ${BleProtocol.normalizeUuid(BleService.gattResponseCharacteristicUuid)}'),
+          Text('Discovered services: ${widget.ble.lastDiscoveredServices.join(', ')}'),
+          Text('Discovered characteristics: ${widget.ble.lastDiscoveredCharacteristics.join(', ')}'),
+          Text('GATT MTU: ${widget.ble.lastGattMtu ?? 'not connected'}; frame max: ${GattFrames.maxFrameBytes} bytes'),
           const SizedBox(height: 8),
           const Text(
             'Permissions',

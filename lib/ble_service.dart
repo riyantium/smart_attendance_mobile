@@ -14,13 +14,24 @@ class BleService {
   static const gattChallengeCharacteristicUuid = '0000a003-0000-1000-8000-00805f9b34fb';
   static const gattResponseCharacteristicUuid = '0000a004-0000-1000-8000-00805f9b34fb';
 
-  BleService({DiagnosticLog? log}) : log = log ?? DiagnosticLog();
+  BleService({DiagnosticLog? log}) : log = log ?? DiagnosticLog() {
+    _adapterStateSubscription = FlutterBluePlus.adapterState.listen(
+      _onAdapterStateChanged,
+      onError: (Object error, StackTrace stack) {
+        lastError = error.toString();
+        this.log.add('Bluetooth adapter state stream failed: $error');
+        this.log.add(stack.toString().split('\n').first);
+      },
+    );
+  }
 
   final DiagnosticLog log;
+  void Function(bool advertising)? onAdvertisingStateChanged;
   bool _scanning = false;
   bool _advertising = false;
   bool _scanCancellationRequested = false;
   int _scanGeneration = 0;
+  StreamSubscription<BluetoothAdapterState>? _adapterStateSubscription;
 
   String? lastError;
   String? lastMatchedDeviceId;
@@ -36,13 +47,63 @@ class BleService {
   List<String> _lastDiscoveredCharacteristics = const [];
 
   bool get isScanning => _scanning || FlutterBluePlus.isScanningNow;
-  bool get isAdvertising => _advertising;
+  bool get isAdvertising =>
+      _advertising && FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on;
   bool get secureGattReady => _secureGattReady;
   String get secureGattStatus => _secureGattStatus;
   String get secureGattRegistrationStatus => _secureGattRegistrationStatus;
   int? get lastGattMtu => _lastGattMtu;
   List<String> get lastDiscoveredServices => _lastDiscoveredServices;
   List<String> get lastDiscoveredCharacteristics => _lastDiscoveredCharacteristics;
+
+  void _onAdapterStateChanged(BluetoothAdapterState state) {
+    log.add('Bluetooth adapter state: ${state.name}');
+    if (state == BluetoothAdapterState.on) return;
+    final wasAdvertising = _advertising || _secureGattReady;
+    _advertising = false;
+    onAdvertisingStateChanged?.call(false);
+    _secureGattReady = false;
+    _secureGattStatus = 'Bluetooth adapter is ${state.name}; GATT unavailable';
+    _gattFrames.clear();
+    if (wasAdvertising) {
+      log.add('BLE advertising/GATT readiness invalidated by adapter state');
+      unawaited(_cleanupPeripheralState());
+    }
+  }
+
+  Future<void> _cleanupPeripheralState() async {
+    try {
+      await peripheral.BlePeripheral.stopAdvertising().timeout(
+        const Duration(seconds: 5),
+      );
+    } catch (error) {
+      log.add('adapter-off advertising cleanup failed: $error');
+    }
+    try {
+      await peripheral.BlePeripheral.clearServices().timeout(
+        const Duration(seconds: 5),
+      );
+    } catch (error) {
+      log.add('adapter-off GATT service cleanup failed: $error');
+    }
+  }
+
+  void _onPeripheralAdvertisingState(bool on, Object? error) {
+    if (error != null) {
+      lastError = error.toString();
+      log.add('BLE peripheral advertising state error: $error');
+    }
+    if (!on) {
+      _advertising = false;
+      onAdvertisingStateChanged?.call(false);
+      _secureGattReady = false;
+      _secureGattStatus = error == null
+          ? 'peripheral advertising stopped'
+          : 'peripheral advertising failed: $error';
+      _gattFrames.clear();
+      log.add('BLE peripheral stopped; secure GATT readiness invalidated');
+    }
+  }
 
   void setSecureGattRegistrationStatus(String status) {
     _secureGattRegistrationStatus = status;
@@ -147,6 +208,7 @@ class BleService {
       });
       final advertisingStarted = Completer<void>();
       peripheral.BlePeripheral.setAdvertisingStatusUpdateCallback((on, error) {
+        _onPeripheralAdvertisingState(on, error);
         if (advertisingStarted.isCompleted) return;
         if (error != null) {
           advertisingStarted.completeError(
@@ -255,6 +317,7 @@ class BleService {
             throw TimeoutException('BLE advertising did not start.'),
       );
       _advertising = true;
+      onAdvertisingStateChanged?.call(true);
       lastError = null;
       log.add('advertising active and connectable ($localName); '
           'secure GATT ready=$_secureGattReady');
@@ -263,6 +326,7 @@ class BleService {
       log.add('advertising failed: $error');
       log.add(stack.toString().split('\n').first);
       _advertising = false;
+      onAdvertisingStateChanged?.call(false);
       _secureGattReady = false;
       _secureGattStatus = 'failed: $error';
       await _cleanupAdvertisingAfterFailure();
@@ -303,6 +367,7 @@ class BleService {
       rethrow;
     } finally {
       _advertising = false;
+      onAdvertisingStateChanged?.call(false);
       _secureGattReady = false;
       _secureGattStatus = 'stopped';
       _gattFrames.clear();
@@ -611,6 +676,8 @@ class BleService {
     try {
       if (_advertising) await stopAdvertising();
     } catch (_) {}
+    await _adapterStateSubscription?.cancel();
+    _adapterStateSubscription = null;
     log.dispose();
   }
 }

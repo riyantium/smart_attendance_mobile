@@ -97,3 +97,86 @@ def test_fallback_requires_student_submission_and_faculty_confirmation(client):
     assert confirmed.status_code == 200
     assert confirmed.json()["method"] == "FACULTY_CODE"
     assert client.get(f"/attendance/{session['session_id']}", headers=auth(faculty)).json()[0]["method"] == "FACULTY_CODE"
+
+
+def test_fallback_code_works_across_devices_and_requires_faculty_approval(client):
+    faculty = login(client, "faculty-1")
+    student = login(client, "student-1")
+    other_student = login(client, "student-2")
+    session = start_session(client, faculty)
+    created = client.post(
+        "/faculty-codes",
+        headers=auth(faculty),
+        json={"student_id": "student-1", "session_id": session["session_id"]},
+    )
+    assert created.status_code == 200
+    code = created.json()
+
+    assert client.post(
+        "/faculty-codes/submit",
+        headers=auth(other_student),
+        json={"code": code["code"]},
+    ).status_code == 403
+    submitted = client.post(
+        "/faculty-codes/submit",
+        headers=auth(student),
+        json={"code": code["code"]},
+    )
+    assert submitted.status_code == 200
+    assert client.post(
+        f"/faculty-codes/{code['code_id']}/confirm", headers=auth(other_student)
+    ).status_code == 403
+    pending = client.get(
+        f"/faculty-codes/pending?session_id={session['session_id']}",
+        headers=auth(faculty),
+    )
+    assert pending.status_code == 200
+    assert pending.json()[0]["student_id"] == "student-1"
+    approved = client.post(
+        f"/faculty-codes/{code['code_id']}/confirm", headers=auth(faculty)
+    )
+    assert approved.status_code == 200
+    assert approved.json()["method"] == "FACULTY_CODE"
+    assert client.post(
+        "/faculty-codes/submit", headers=auth(student), json={"code": code["code"]}
+    ).status_code == 400
+
+
+def test_fallback_rejection_and_expiry_are_single_use(client):
+    faculty = login(client, "faculty-1")
+    student = login(client, "student-1")
+    session = start_session(client, faculty)
+    first = client.post(
+        "/faculty-codes",
+        headers=auth(faculty),
+        json={"student_id": "student-1", "session_id": session["session_id"]},
+    ).json()
+    assert client.post(
+        "/faculty-codes/submit", headers=auth(student), json={"code": first["code"]}
+    ).status_code == 200
+    rejected = client.post(
+        f"/faculty-codes/{first['code_id']}/reject",
+        headers=auth(faculty),
+        json={"reason": "Student identity could not be confirmed"},
+    )
+    assert rejected.status_code == 200
+    assert client.post(
+        "/faculty-codes/submit", headers=auth(student), json={"code": first["code"]}
+    ).status_code == 400
+
+    second = client.post(
+        "/faculty-codes",
+        headers=auth(faculty),
+        json={"student_id": "student-1", "session_id": session["session_id"]},
+    ).json()
+    with client.app.state.session_factory() as db:
+        from app.models import FallbackCode
+        from datetime import datetime, timedelta, timezone
+
+        row = db.get(FallbackCode, second["code_id"])
+        row.expires_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=1)
+        db.commit()
+    expired = client.post(
+        "/faculty-codes/submit", headers=auth(student), json={"code": second["code"]}
+    )
+    assert expired.status_code == 400

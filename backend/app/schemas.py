@@ -66,10 +66,15 @@ class ProximityChallengeResponse(BaseModel):
 
 class FallbackRequest(BaseModel):
     student_id: str
+    session_id: str | None = None
 
 
 class CodeVerifyRequest(BaseModel):
     code: str = Field(min_length=6, max_length=6)
+
+
+class FallbackDecisionRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=200)
 
 
 class AttendanceResponse(BaseModel):

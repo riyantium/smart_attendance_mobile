@@ -29,3 +29,35 @@ The current automated coverage uses generated Ed25519 keys and a FastAPI test cl
 ## Remaining limitations
 
 Demo login is intentionally not production authentication. The faculty key is device-local and registration is currently session-scoped. Android permissions, adapter state, connection timeouts and GATT implementation differences still require field testing. A future phase should add institutional identity, key rotation/revocation, rate limiting, TLS enforcement, device attestation and server-issued GATT challenge-response policy suitable for production. Secure GATT reduces proxy risk by requiring a live signing exchange, but it is not a complete anti-relay guarantee against a sophisticated relay or compromised device.
+
+## Faculty-approved fallback
+
+Fallback is a backend workflow, not a BLE substitute hidden in the client:
+
+1. Faculty starts one session and generates a fallback code for the intended student.
+2. The student enters the six-digit code on the student phone and submits it.
+3. Faculty refreshes pending requests, verifies the student, and approves or rejects.
+4. Only approval creates a separate `FACULTY_CODE` attendance record.
+
+Codes are session-bound, single-use, expiring, audited, and cannot be approved
+by another faculty account. Secure mode never silently downgrades to fallback or
+prototype BLE discovery.
+
+## Exact two-phone retest
+
+From `D:\projects\smart_attendance_mobile` in PowerShell:
+
+```powershell
+Copy-Item backend\.env.example backend\.env -Force
+backend\.venv\Scripts\Activate.ps1
+python -m alembic -c backend\alembic.ini upgrade head
+python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000
+```
+
+Set `BLE_VERIFICATION_MODE=secure_gatt` and `AUTO_CREATE_DB=false` in
+`backend\.env` before starting. Enter `http://<PC-LAN-IP>:8000` in both APKs;
+do not use `10.0.2.2` on physical phones. Faculty starts one session, the
+student scans the QR, scans BLE, and verifies. To test fallback, generate a
+code, submit it from the student phone, and approve it from the faculty phone.
+Close the session from the faculty phone and confirm further verification is
+rejected. USB debugging and a Flutter device connection are not required.

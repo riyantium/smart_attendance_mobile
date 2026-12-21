@@ -39,7 +39,8 @@ class AttendanceHome extends StatefulWidget {
   State<AttendanceHome> createState() => _AttendanceHomeState();
 }
 
-class _AttendanceHomeState extends State<AttendanceHome> {
+class _AttendanceHomeState extends State<AttendanceHome>
+    with WidgetsBindingObserver {
   final baseUrl = TextEditingController(text: 'http://10.0.2.2:8000');
   final subject = TextEditingController(text: 'Data Structures');
   final qrToken = TextEditingController();
@@ -56,13 +57,41 @@ class _AttendanceHomeState extends State<AttendanceHome> {
   String? detectedBleId;
   String? fallbackCodeId;
   final fallbackCode = TextEditingController();
+  List<Map<String, dynamic>> pendingFallbacks = <Map<String, dynamic>>[];
+  bool fallbackBusy = false;
 
-  void setStatus(String value) => setState(() => status = value);
+  bool get isFaculty => user?['role'] == 'faculty' || user?['role'] == 'admin';
+  bool get isStudent => user?['role'] == 'student';
+
+  String friendlyError(Object error) {
+    final message = error.toString().replaceFirst('Exception: ', '');
+    final lower = message.toLowerCase();
+    if (lower.contains('already marked') || lower.contains('duplicate')) {
+      return 'Attendance was already recorded for this session and student.';
+    }
+    if (lower.contains('expired') || lower.contains('not found')) {
+      return 'The QR, session, challenge or fallback code has expired. Refresh and try again.';
+    }
+    if (lower.contains('signature')) {
+      return 'Secure GATT signature verification failed. Keep both phones nearby and retry.';
+    }
+    if (lower.contains('bluetooth') || lower.contains('ble')) {
+      return 'Bluetooth failed: $message. Enable Bluetooth and Nearby-device permissions, then retry.';
+    }
+    return message;
+  }
+
+  void setStatus(String value) {
+    if (mounted) setState(() => status = value);
+  }
 
   ApiClient get client => api ??= ApiClient(baseUrl: baseUrl.text.trim());
 
   Future<void> login(String id) async {
     try {
+      if (user != null && user!['id'] != id) {
+        await _clearLocalSession();
+      }
       final result = await client.login(id);
       verificationMode = await client.verificationMode();
       setState(() => user = result);
@@ -73,6 +102,14 @@ class _AttendanceHomeState extends State<AttendanceHome> {
   }
 
   Future<void> startSession() async {
+    if (!isFaculty) {
+      setStatus('Only a faculty account can start an attendance session.');
+      return;
+    }
+    if (session != null) {
+      setStatus('Close the current session before starting another one.');
+      return;
+    }
     try {
       final result = await client.startSession(subject.text.trim());
       session = result;
@@ -112,6 +149,110 @@ class _AttendanceHomeState extends State<AttendanceHome> {
     }
   }
 
+  Future<void> closeSession() async {
+    final current = session;
+    if (current == null || !isFaculty) return;
+    try {
+      await client.closeSession(current['session_id'] as String);
+      await _clearLocalSession();
+      setStatus('Session closed. BLE advertising and secure GATT readiness stopped.');
+    } catch (e) {
+      setStatus('Could not close session: $e');
+    }
+  }
+
+  Future<void> _clearLocalSession() async {
+    try {
+      await ble.stopScanning();
+    } catch (_) {}
+    try {
+      await ble.stopAdvertising();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      session = null;
+      qrToken.clear();
+      bleId.clear();
+      advertising = false;
+      scanning = false;
+      detectedBleId = null;
+      fallbackCodeId = null;
+      pendingFallbacks = <Map<String, dynamic>>[];
+    });
+  }
+
+  Future<void> createFallback() async {
+    if (!isFaculty || session == null || fallbackBusy) return;
+    setState(() => fallbackBusy = true);
+    try {
+      final result = await client.requestFallback(
+        'student-1',
+        sessionId: session!['session_id'] as String,
+      );
+      fallbackCodeId = result['code_id'] as String?;
+      setStatus(
+        'Fallback code for student-1: ${result['code']}. '
+        'Share it with that student; approval remains on this faculty device.',
+      );
+      await refreshFallbacks();
+    } catch (e) {
+      setStatus('Could not create fallback request: $e');
+    } finally {
+      if (mounted) setState(() => fallbackBusy = false);
+    }
+  }
+
+  Future<void> refreshFallbacks() async {
+    if (!isFaculty || session == null) return;
+    try {
+      final rows = await client.pendingFallbacks(session!['session_id'] as String);
+      if (mounted) {
+        setState(() => pendingFallbacks = rows
+            .whereType<Map>()
+            .map((row) => Map<String, dynamic>.from(row))
+            .toList());
+      }
+    } catch (e) {
+      setStatus('Could not refresh fallback requests: $e');
+    }
+  }
+
+  Future<void> decideFallback(String codeId, {required bool approve}) async {
+    if (!isFaculty || fallbackBusy) return;
+    setState(() => fallbackBusy = true);
+    try {
+      final result = approve
+          ? await client.confirmFallback(codeId)
+          : await client.rejectFallback(codeId, reason: 'Faculty rejected request');
+      setStatus('Fallback request ${result['status']}.');
+      await refreshFallbacks();
+    } catch (e) {
+      setStatus('Fallback decision failed: $e');
+    } finally {
+      if (mounted) setState(() => fallbackBusy = false);
+    }
+  }
+
+  Future<void> submitFallbackCode() async {
+    if (!isStudent) return;
+    try {
+      final result = await client.submitFallbackCode(fallbackCode.text.trim());
+      setStatus('Fallback ${result['status']}. Waiting for faculty approval.');
+    } catch (e) {
+      setStatus('Fallback submission failed: ${friendlyError(e)}');
+    }
+  }
+
+  Future<void> logout() async {
+    await _clearLocalSession();
+    if (!mounted) return;
+    setState(() {
+      user = null;
+      api?.accessToken = null;
+    });
+    setStatus('Logged out. Select an account to continue.');
+  }
+
   Future<void> refreshQr() async {
     if (session == null) return;
     try {
@@ -124,6 +265,10 @@ class _AttendanceHomeState extends State<AttendanceHome> {
   }
 
   Future<void> scanBle() async {
+    if (!isStudent) {
+      setStatus('Only a student account can scan for attendance.');
+      return;
+    }
     if (bleId.text.isEmpty) {
       setStatus('Scan a QR first or enter the teacher BLE service UUID.');
       return;
@@ -150,6 +295,10 @@ class _AttendanceHomeState extends State<AttendanceHome> {
   }
 
   Future<void> verify() async {
+    if (!isStudent) {
+      setStatus('Only a student account can verify attendance.');
+      return;
+    }
     if (verificationMode == 'prototype' &&
         (detectedBleId == null || detectedBleId != bleId.text.trim())) {
       setStatus('Scan BLE near the teacher phone before verifying.');
@@ -214,7 +363,27 @@ class _AttendanceHomeState extends State<AttendanceHome> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    ble.onAdvertisingStateChanged = (active) {
+      if (mounted) setState(() => advertising = active);
+    };
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+      unawaited(ble.stopScanning().catchError((_) {}));
+      if (state == AppLifecycleState.detached) {
+        unawaited(ble.stopAdvertising().catchError((_) {}));
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(ble.dispose());
     baseUrl.dispose();
     subject.dispose();
@@ -279,7 +448,10 @@ class _AttendanceHomeState extends State<AttendanceHome> {
                     ),
                   ],
                 ),
-                if (user != null) Text('${user!['name']} - ${user!['role']}'),
+                if (user != null) ...[
+                  Text('${user!['name']} - ${user!['role']}'),
+                  TextButton(onPressed: logout, child: const Text('Log out')),
+                ],
               ],
             ),
           ),
@@ -302,12 +474,16 @@ class _AttendanceHomeState extends State<AttendanceHome> {
                   spacing: 8,
                   children: [
                     FilledButton(
-                      onPressed: startSession,
+                      onPressed: isFaculty ? startSession : null,
                       child: const Text('Start + advertise BLE'),
                     ),
                     OutlinedButton(
-                      onPressed: refreshQr,
+                      onPressed: isFaculty && session != null ? refreshQr : null,
                       child: const Text('Refresh QR'),
+                    ),
+                    OutlinedButton(
+                      onPressed: isFaculty && session != null ? closeSession : null,
+                      child: const Text('Close session'),
                     ),
                   ],
                 ),
@@ -317,6 +493,49 @@ class _AttendanceHomeState extends State<AttendanceHome> {
                   SelectableText(
                     'BLE service: ${bleId.text}\nAdvertising: $advertising',
                   ),
+                if (isFaculty && session != null) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton(
+                    onPressed: fallbackBusy ? null : createFallback,
+                    child: const Text('Generate fallback code for Student 1'),
+                  ),
+                  OutlinedButton(
+                    onPressed: fallbackBusy ? null : refreshFallbacks,
+                    child: const Text('Refresh pending fallback requests'),
+                  ),
+                  ...pendingFallbacks.map(
+                    (request) => ListTile(
+                      dense: true,
+                      title: Text('Student ${request['student_id']}'),
+                      subtitle: Text('Pending faculty approval (${request['code_id']})'),
+                      trailing: Wrap(
+                        spacing: 4,
+                        children: [
+                          IconButton(
+                            tooltip: 'Approve fallback',
+                            onPressed: fallbackBusy
+                                ? null
+                                : () => decideFallback(
+                                    request['code_id'] as String,
+                                    approve: true,
+                                  ),
+                            icon: const Icon(Icons.check),
+                          ),
+                          IconButton(
+                            tooltip: 'Reject fallback',
+                            onPressed: fallbackBusy
+                                ? null
+                                : () => decideFallback(
+                                    request['code_id'] as String,
+                                    approve: false,
+                                  ),
+                            icon: const Icon(Icons.close),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -335,11 +554,11 @@ class _AttendanceHomeState extends State<AttendanceHome> {
                   spacing: 8,
                   children: [
                     FilledButton(
-                      onPressed: openQrScanner,
+                      onPressed: isStudent ? openQrScanner : null,
                       child: const Text('Scan QR'),
                     ),
                     OutlinedButton(
-                      onPressed: scanning ? null : scanBle,
+                      onPressed: !isStudent || scanning ? null : scanBle,
                       child: Text(scanning ? 'Scanning...' : 'Scan BLE'),
                     ),
                   ],
@@ -355,73 +574,18 @@ class _AttendanceHomeState extends State<AttendanceHome> {
                   ),
                 ),
                 FilledButton(
-                  onPressed: verify,
+                  onPressed: isStudent ? verify : null,
                   child: const Text('Verify attendance'),
                 ),
                 const SizedBox(height: 8),
-                OutlinedButton(
-                  onPressed: user?['role'] == 'faculty' && session != null
-                      ? () async {
-                          try {
-                            final result = await client.requestFallback(
-                              'student-1',
-                            );
-                            fallbackCodeId = result['code_id'] as String?;
-                            setStatus(
-                              'Fallback request created: ${result['code_id']}. '
-                              'Student code: ${result['code']}. Student must submit it, then faculty confirms.',
-                            );
-                          } catch (e) {
-                            setStatus('Could not create fallback request: $e');
-                          }
-                        }
-                      : null,
-                  child: const Text('Create faculty-approved fallback request'),
-                ),
                 TextField(
                   controller: fallbackCode,
                   decoration: const InputDecoration(labelText: 'Fallback code'),
                   keyboardType: TextInputType.number,
                 ),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    OutlinedButton(
-                      onPressed: fallbackCodeId == null
-                          ? null
-                          : () async {
-                              try {
-                                final result = await client.submitFallback(
-                                  codeId: fallbackCodeId!,
-                                  code: fallbackCode.text.trim(),
-                                );
-                                setStatus(
-                                  'Fallback ${result['status']}. Faculty approval is required.',
-                                );
-                              } catch (e) {
-                                setStatus('Fallback request failed: $e');
-                              }
-                            },
-                      child: const Text('Submit fallback request'),
-                    ),
-                    OutlinedButton(
-                      onPressed: fallbackCodeId == null
-                          ? null
-                          : () async {
-                              try {
-                                final result = await client.confirmFallback(
-                                  fallbackCodeId!,
-                                );
-                                setStatus(
-                                  'Faculty fallback result: ${result['status']}.',
-                                );
-                              } catch (e) {
-                                setStatus('Faculty confirmation failed: $e');
-                              }
-                            },
-                      child: const Text('Faculty approve fallback'),
-                    ),
-                  ],
+                OutlinedButton(
+                  onPressed: isStudent ? submitFallbackCode : null,
+                  child: const Text('Submit fallback code'),
                 ),
               ],
             ),

@@ -102,16 +102,44 @@ class ApiClient {
     return result['ble_verification_mode'] as String? ?? 'prototype';
   }
 
-  Future<Map<String, dynamic>> requestFallback(String studentId) =>
-      _request('POST', '/faculty-codes', body: {'student_id': studentId});
+  Future<Map<String, dynamic>> requestFallback(
+    String studentId, {
+    String? sessionId,
+  }) => _request(
+    'POST',
+    '/faculty-codes',
+    body: {
+      'student_id': studentId,
+      ...?sessionId == null ? null : {'session_id': sessionId},
+    },
+  );
 
   Future<Map<String, dynamic>> submitFallback({
     required String codeId,
     required String code,
   }) => _request('POST', '/faculty-codes/$codeId/verify', body: {'code': code});
 
+  Future<Map<String, dynamic>> submitFallbackCode(String code) =>
+      _request('POST', '/faculty-codes/submit', body: {'code': code});
+
   Future<Map<String, dynamic>> confirmFallback(String codeId) =>
       _request('POST', '/faculty-codes/$codeId/confirm');
+
+  Future<Map<String, dynamic>> rejectFallback(
+    String codeId, {
+    String? reason,
+  }) => _request(
+    'POST',
+    '/faculty-codes/$codeId/reject',
+    body: {...?reason == null ? null : {'reason': reason}},
+  );
+
+  Future<List<dynamic>> pendingFallbacks(String sessionId) async =>
+      (await _requestAny('GET', '/faculty-codes/pending?session_id=$sessionId'))
+          as List<dynamic>;
+
+  Future<Map<String, dynamic>> closeSession(String sessionId) =>
+      _request('POST', '/sessions/$sessionId/close');
 
   Future<List<dynamic>> attendance(String sessionId) async =>
       (await _requestAny('GET', '/attendance/$sessionId')) as List<dynamic>;

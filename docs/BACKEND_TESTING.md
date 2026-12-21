@@ -30,6 +30,12 @@ then close the session and confirm QR retrieval is rejected.
 
 Standalone diagnostics remains backend-independent and never creates attendance.
 
+The fallback workflow is cross-device: the student submits only the six-digit
+code at `POST /faculty-codes/submit`; faculty polls
+`GET /faculty-codes/pending?session_id=...` and approves or rejects. The raw
+code is returned only when faculty creates it and is never returned by the
+pending endpoint.
+
 ## Recover a partially applied SQLite migration
 
 Run these commands from `D:\projects\smart_attendance_mobile`. They preserve

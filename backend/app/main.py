@@ -16,6 +16,7 @@ from .models import AttendanceRecord, AttendanceSession, AuditLog, FallbackCode,
 from .schemas import (
     AttendanceResponse,
     CodeVerifyRequest,
+    FallbackDecisionRequest,
     FallbackRequest,
     LoginRequest,
     LoginResponse,
@@ -159,6 +160,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         faculty: User = Depends(require_roles("faculty", "admin")),
         db: Session = Depends(db_dependency),
     ):
+        existing = db.scalar(
+            select(AttendanceSession)
+            .where(
+                AttendanceSession.faculty_id == faculty.id,
+                AttendanceSession.closed_at.is_(None),
+            )
+            .order_by(AttendanceSession.opened_at.desc())
+        )
+        if existing and not expire_if_needed(db, existing, faculty.id):
+            raise HTTPException(
+                status_code=409,
+                detail="An attendance session is already open. Close it before starting another session.",
+            )
         opened = utc_now()
         session = AttendanceSession(
             id=random_id("sess"),
@@ -299,7 +313,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 audit(db, student.id, "ATTENDANCE_VERIFY", session.id, "INVALID_GATT_SIGNATURE")
                 db.commit()
                 raise HTTPException(status_code=400, detail="Invalid GATT signature")
-            challenge.used_at = utc_now()
+            # Claim the challenge atomically. This is deliberately separate
+            # from the in-memory check above so two concurrent requests cannot
+            # both consume the same server-issued proof.
+            claimed_at = utc_now()
+            claimed = (
+                db.query(ProximityChallenge)
+                .filter(
+                    ProximityChallenge.id == challenge.id,
+                    ProximityChallenge.used_at.is_(None),
+                    ProximityChallenge.expires_at > claimed_at,
+                )
+                .update({ProximityChallenge.used_at: claimed_at}, synchronize_session=False)
+            )
+            if claimed != 1:
+                db.rollback()
+                raise HTTPException(status_code=409, detail="Proximity challenge expired or already used")
             method = "QR+BLE_GATT_ED25519"
             audit(db, student.id, "ATTENDANCE_VERIFY", session.id, "SECURE_GATT")
         else:
@@ -330,16 +359,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         faculty: User = Depends(require_roles("faculty", "admin")),
         db: Session = Depends(db_dependency),
     ):
-        session = db.scalar(
-            select(AttendanceSession)
-            .where(AttendanceSession.closed_at.is_(None))
-            .order_by(AttendanceSession.opened_at.desc())
+        session = (
+            db.get(AttendanceSession, request.session_id)
+            if request.session_id
+            else db.scalar(
+                select(AttendanceSession)
+                .where(AttendanceSession.closed_at.is_(None))
+                .order_by(AttendanceSession.opened_at.desc())
+            )
         )
         if not session or expire_if_needed(db, session, faculty.id):
             raise HTTPException(status_code=404, detail="Open session not found")
+        if faculty.role == "faculty" and session.faculty_id != faculty.id:
+            raise HTTPException(status_code=403, detail="Session belongs to another faculty member")
         student = db.scalar(select(User).where(User.id == request.student_id, User.role == "student", User.active.is_(True)))
         if not student:
             raise HTTPException(status_code=404, detail="Student not found")
+        if db.scalar(
+            select(AttendanceRecord.id).where(
+                AttendanceRecord.session_id == session.id,
+                AttendanceRecord.student_id == student.id,
+            )
+        ) is not None:
+            audit(db, faculty.id, "FALLBACK_CODE_CREATED", session.id, "DUPLICATE_ATTENDANCE")
+            db.commit()
+            raise HTTPException(status_code=409, detail="Attendance already marked")
         code = f"{__import__('secrets').randbelow(900000) + 100000}"
         code_id = random_id("code")
         created = utc_now()
@@ -364,6 +408,86 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db.commit()
         return {"code_id": code_id, "student_id": student.id, "code": code, "expires_at": epoch(created + timedelta(seconds=settings.fallback_ttl_seconds))}
 
+    def expire_fallback(code: FallbackCode, db: Session, actor: str) -> bool:
+        if code.status in {"ACTIVE", "PENDING_INSPECTION"} and code.expires_at <= utc_now():
+            code.status = "EXPIRED"
+            audit(db, actor, "FALLBACK_CODE_EXPIRED", code.id, "EXPIRED")
+            return True
+        return False
+
+    @application.post("/faculty-codes/submit")
+    def submit_fallback_by_code(
+        request: CodeVerifyRequest,
+        student: User = Depends(require_roles("student")),
+        db: Session = Depends(db_dependency),
+    ):
+        now = utc_now()
+        candidates = db.scalars(
+            select(FallbackCode).where(FallbackCode.status == "ACTIVE")
+        ).all()
+        expired = False
+        for candidate in candidates:
+            expired = expire_fallback(candidate, db, student.id) or expired
+        if expired:
+            db.commit()
+        candidates = [candidate for candidate in candidates if candidate.status == "ACTIVE" and candidate.expires_at > now]
+        matching = next(
+            (
+                candidate
+                for candidate in candidates
+                if __import__("hmac").compare_digest(
+                    candidate.code_digest,
+                    digest_code(candidate.id, request.code, settings),
+                )
+            ),
+            None,
+        )
+        if matching is None:
+            audit(db, student.id, "FALLBACK_CODE_SUBMIT", "unknown", "REJECTED")
+            db.commit()
+            raise HTTPException(status_code=400, detail="Fallback code is invalid or expired")
+        if matching.student_id != student.id:
+            audit(db, student.id, "FALLBACK_CODE_SUBMIT", matching.id, "WRONG_STUDENT")
+            db.commit()
+            raise HTTPException(status_code=403, detail="Fallback code was issued for another student")
+        matching.status = "PENDING_INSPECTION"
+        audit(db, student.id, "FALLBACK_CODE_SUBMIT", matching.id, "PENDING_INSPECTION")
+        db.commit()
+        return {"status": matching.status, "message": "Faculty approval is required."}
+
+    @application.get("/faculty-codes/pending")
+    def pending_fallbacks(
+        session_id: str,
+        faculty: User = Depends(require_roles("faculty", "admin")),
+        db: Session = Depends(db_dependency),
+    ):
+        session = open_session(db, session_id, faculty.id)
+        if faculty.role == "faculty" and session.faculty_id != faculty.id:
+            raise HTTPException(status_code=403, detail="Session belongs to another faculty member")
+        rows = db.scalars(
+            select(FallbackCode).where(
+                FallbackCode.session_id == session_id,
+                FallbackCode.status == "PENDING_INSPECTION",
+            ).order_by(FallbackCode.created_at)
+        ).all()
+        changed = False
+        for row in rows:
+            changed = expire_fallback(row, db, faculty.id) or changed
+        if changed:
+            db.commit()
+            rows = [row for row in rows if row.status == "PENDING_INSPECTION"]
+        return [
+            {
+                "code_id": row.id,
+                "session_id": row.session_id,
+                "student_id": row.student_id,
+                "status": row.status,
+                "created_at": epoch(row.created_at),
+                "expires_at": epoch(row.expires_at),
+            }
+            for row in rows
+        ]
+
     @application.post("/faculty-codes/{code_id}/verify")
     def submit_fallback(
         code_id: str,
@@ -372,8 +496,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db: Session = Depends(db_dependency),
     ):
         code = db.get(FallbackCode, code_id)
-        if not code or code.student_id != student.id or code.status != "ACTIVE" or code.expires_at <= utc_now():
+        if not code or code.student_id != student.id or code.status != "ACTIVE":
             raise HTTPException(status_code=400, detail="Code is invalid")
+        if expire_fallback(code, db, student.id):
+            db.commit()
+            raise HTTPException(status_code=400, detail="Code is invalid or expired")
         if not __import__("hmac").compare_digest(code.code_digest, digest_code(code_id, request.code, settings)):
             code.attempts += 1
             if code.attempts >= 5:
@@ -395,6 +522,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         code = db.get(FallbackCode, code_id)
         if not code or code.faculty_id != faculty.id or code.status != "PENDING_INSPECTION":
             raise HTTPException(status_code=400, detail="Code is not awaiting inspection")
+        session = open_session(db, code.session_id, faculty.id)
+        if faculty.role == "faculty" and session.faculty_id != faculty.id:
+            raise HTTPException(status_code=403, detail="Session belongs to another faculty member")
+        if expire_fallback(code, db, faculty.id):
+            db.commit()
+            raise HTTPException(status_code=409, detail="Fallback request expired")
         try:
             db.add(AttendanceRecord(session_id=code.session_id, student_id=code.student_id, method="FACULTY_CODE", marked_at=utc_now()))
             code.status = "LOCKED"
@@ -404,6 +537,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             db.rollback()
             raise HTTPException(status_code=409, detail="Attendance already marked") from error
         return {"status": "PRESENT", "method": "FACULTY_CODE"}
+
+    @application.post("/faculty-codes/{code_id}/reject")
+    def reject_fallback(
+        code_id: str,
+        request: FallbackDecisionRequest,
+        faculty: User = Depends(require_roles("faculty", "admin")),
+        db: Session = Depends(db_dependency),
+    ):
+        code = db.get(FallbackCode, code_id)
+        if not code or code.faculty_id != faculty.id:
+            raise HTTPException(status_code=404, detail="Fallback request not found")
+        if code.status != "PENDING_INSPECTION":
+            raise HTTPException(status_code=409, detail="Fallback request is no longer pending")
+        session = open_session(db, code.session_id, faculty.id)
+        if faculty.role == "faculty" and session.faculty_id != faculty.id:
+            raise HTTPException(status_code=403, detail="Session belongs to another faculty member")
+        if expire_fallback(code, db, faculty.id):
+            db.commit()
+            raise HTTPException(status_code=409, detail="Fallback request expired")
+        code.status = "REJECTED"
+        audit(db, faculty.id, "FALLBACK_CODE_REJECT", code.id, request.reason or "REJECTED")
+        db.commit()
+        return {"status": "REJECTED"}
 
     @application.post("/sessions/{session_id}/close")
     def close_session(

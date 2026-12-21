@@ -39,7 +39,7 @@ class ApiClient {
         path != '/auth/login') {
       try {
         await _refreshAccessToken();
-        return _requestAny(
+        return await _requestAny(
           method,
           path,
           body: body,

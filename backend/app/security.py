@@ -6,10 +6,22 @@ import secrets
 import time
 from typing import Any
 
+from argon2 import PasswordHasher, Type
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import HTTPException
 
 from .config import Settings
 from .models import User
+
+
+PASSWORD_HASHER = PasswordHasher(
+    time_cost=3,
+    memory_cost=65536,
+    parallelism=4,
+    hash_len=32,
+    salt_len=16,
+    type=Type.ID,
+)
 
 
 def canonical_challenge(*, challenge_id: str, session_id: str, student_id: str,
@@ -45,8 +57,30 @@ def _unb64(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
-def issue_token(user: User, settings: Settings, ttl_seconds: int = 3600) -> str:
-    payload = {"sub": user.id, "role": user.role, "exp": int(time.time()) + ttl_seconds}
+def hash_password(password: str) -> str:
+    return PASSWORD_HASHER.hash(password)
+
+
+def verify_password(password: str, encoded_hash: str | None) -> bool:
+    if not encoded_hash:
+        return False
+    try:
+        return PASSWORD_HASHER.verify(encoded_hash, password)
+    except (VerifyMismatchError, VerificationError, InvalidHashError):
+        return False
+
+
+def issue_token(user: User, settings: Settings, ttl_seconds: int | None = None) -> str:
+    ttl = settings.access_token_ttl_seconds if ttl_seconds is None else ttl_seconds
+    now = int(time.time())
+    payload = {
+        "sub": user.id,
+        "role": user.role,
+        "iat": now,
+        "exp": now + ttl,
+        "jti": random_id("access"),
+        "typ": "access",
+    }
     return issue_payload(payload, settings)
 
 
@@ -63,7 +97,7 @@ def decode_token(token: str, settings: Settings) -> dict[str, Any]:
         if not hmac.compare_digest(signature, expected):
             raise ValueError("signature mismatch")
         payload = json.loads(_unb64(body))
-        if int(payload["exp"]) < int(time.time()):
+        if int(payload["exp"]) <= int(time.time()):
             raise ValueError("expired")
         return payload
     except (ValueError, KeyError, TypeError, json.JSONDecodeError, UnicodeError) as error:
@@ -76,5 +110,18 @@ def digest_code(code_id: str, code: str, settings: Settings) -> str:
 
 def random_id(prefix: str) -> str:
     return f"{prefix}_{secrets.token_urlsafe(12)}"
+
+
+def new_refresh_token() -> str:
+    return secrets.token_urlsafe(48)
+
+
+def refresh_token_hash(token: str) -> str:
+    return sha256_text(token)
+
+
+def normalize_identifier(value: str) -> str:
+    return value.strip().casefold()
+
 
 

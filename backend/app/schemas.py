@@ -1,23 +1,57 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 
 class LoginRequest(BaseModel):
-    user_id: str
+    identifier: str = Field(min_length=1, max_length=320)
+    password: str = Field(min_length=8, max_length=256)
+
+
+class DemoLoginRequest(BaseModel):
+    user_id: str = Field(min_length=1, max_length=100)
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=20, max_length=256)
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str | None = Field(default=None, min_length=20, max_length=256)
 
 
 class UserResponse(BaseModel):
     id: str
     name: str
+    username: str
+    email: str | None = None
     role: str
     active: bool
 
 
 class LoginResponse(BaseModel):
     access_token: str
+    refresh_token: str
+    expires_in: int
     user: UserResponse
+
+
+class CreateUserRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=100, pattern=r"^[A-Za-z0-9._-]+$")
+    email: str | None = Field(default=None, max_length=320)
+    name: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=8, max_length=256)
+    role: Literal["student", "faculty", "admin"]
+    active: bool = True
+
+
+class UpdateUserRequest(BaseModel):
+    email: str | None = Field(default=None, max_length=320)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    password: str | None = Field(default=None, min_length=8, max_length=256)
+    role: Literal["student", "faculty", "admin"] | None = None
+    active: bool | None = None
 
 
 class StartSessionRequest(BaseModel):
@@ -97,3 +131,4 @@ def row_to_attendance(row: Any) -> dict[str, Any]:
         "method": row.method,
         "marked_at": timestamp(row.marked_at),
     }
+

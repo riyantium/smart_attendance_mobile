@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     ble_verification_mode: str = Field(default="prototype", alias="BLE_VERIFICATION_MODE")
     cors_origins: str = Field(default="", alias="CORS_ORIGINS")
     auto_create_db: bool = Field(default=True, alias="AUTO_CREATE_DB")
+    allow_demo_login: bool = Field(default=False, alias="ALLOW_DEMO_LOGIN")
+    access_token_ttl_seconds: int = Field(default=600, alias="ACCESS_TOKEN_TTL_SECONDS")
+    refresh_token_ttl_seconds: int = Field(default=2592000, alias="REFRESH_TOKEN_TTL_SECONDS")
+    login_rate_limit_attempts: int = Field(default=5, alias="LOGIN_RATE_LIMIT_ATTEMPTS")
+    login_rate_limit_window_seconds: int = Field(default=300, alias="LOGIN_RATE_LIMIT_WINDOW_SECONDS")
+    login_rate_limit_block_seconds: int = Field(default=60, alias="LOGIN_RATE_LIMIT_BLOCK_SECONDS")
 
     # Resolve the backend .env beside this module so starting from the
     # repository root and starting from backend/ load the same configuration.
@@ -38,6 +44,8 @@ class Settings(BaseSettings):
     def validate_runtime(self) -> None:
         if self.app_env.lower() in {"production", "prod"} and self.secret_key.startswith("development-only"):
             raise RuntimeError("SECRET_KEY must be configured outside development.")
+        if self.app_env.lower() in {"production", "prod"} and self.allow_demo_login:
+            raise RuntimeError("ALLOW_DEMO_LOGIN must be false in production.")
         if self.ble_verification_mode not in {"prototype", "secure_gatt"}:
             raise RuntimeError("BLE_VERIFICATION_MODE must be prototype or secure_gatt.")
 
@@ -47,3 +55,4 @@ def get_settings() -> Settings:
     settings = Settings()
     settings.validate_runtime()
     return settings
+

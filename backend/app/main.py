@@ -6,23 +6,38 @@ import base64
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
 from .db import create_database
-from .models import AttendanceRecord, AttendanceSession, AuditLog, FallbackCode, ProximityChallenge, User
+from .models import (
+    AttendanceRecord,
+    AttendanceSession,
+    AuditLog,
+    FallbackCode,
+    LoginAttempt,
+    ProximityChallenge,
+    RefreshToken,
+    RevokedAccessToken,
+    User,
+)
 from .schemas import (
     AttendanceResponse,
     CodeVerifyRequest,
     FallbackDecisionRequest,
     FallbackRequest,
+    CreateUserRequest,
+    DemoLoginRequest,
     LoginRequest,
     LoginResponse,
+    LogoutRequest,
     QRResponse,
+    RefreshRequest,
     SessionResponse,
     StartSessionRequest,
+    UpdateUserRequest,
     UserResponse,
     VerifyRequest,
     GattKeyRequest,
@@ -31,9 +46,22 @@ from .schemas import (
     row_to_attendance,
     timestamp,
 )
-from .security import (b64url, canonical_challenge, decode_token, digest_code,
-                       issue_payload, issue_token, random_id, sha256_text,
-                       unb64url)
+from .security import (
+    b64url,
+    canonical_challenge,
+    decode_token,
+    digest_code,
+    hash_password,
+    issue_payload,
+    issue_token,
+    new_refresh_token,
+    normalize_identifier,
+    random_id,
+    refresh_token_hash,
+    sha256_text,
+    unb64url,
+    verify_password,
+)
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -63,18 +91,119 @@ def audit(db: Session, actor_id: str, action: str, target: str, result: str) -> 
 
 
 def seed_demo_users(db: Session) -> None:
-    if db.scalar(select(User.id).limit(1)) is not None:
-        return
-    db.add_all(
-        [
-            User(id="faculty-1", name="Demo Faculty", role="faculty"),
-            User(id="admin-1", name="Demo Admin", role="admin"),
-            User(id="student-1", name="Aarav Patil", role="student"),
-            User(id="student-2", name="Sneha Kulkarni", role="student"),
-            User(id="student-3", name="Rohan Deshmukh", role="student"),
-        ]
+    now = utc_now()
+    demo_users = {
+        "faculty-1": ("Demo Faculty", "faculty-1@example.invalid", "faculty"),
+        "admin-1": ("Demo Admin", "admin-1@example.invalid", "admin"),
+        "student-1": ("Aarav Patil", "student-1@example.invalid", "student"),
+        "student-2": ("Sneha Kulkarni", "student-2@example.invalid", "student"),
+        "student-3": ("Rohan Deshmukh", "student-3@example.invalid", "student"),
+    }
+    changed = False
+    for user_id, (name, email, role) in demo_users.items():
+        user = db.get(User, user_id)
+        if user is None:
+            user = User(
+                id=user_id,
+                name=name,
+                username=user_id,
+                email=email,
+                role=role,
+                active=True,
+                password_hash=None,
+                created_at=now,
+                updated_at=now,
+                failed_login_attempts=0,
+            )
+            db.add(user)
+            changed = True
+    if changed:
+        db.commit()
+
+
+def user_response(user: User) -> UserResponse:
+    return UserResponse.model_validate(user, from_attributes=True)
+
+
+def issue_login_tokens(db: Session, user: User, settings: Settings) -> dict:
+    now = utc_now()
+    raw_refresh = new_refresh_token()
+    refresh = RefreshToken(
+        id=random_id("refresh"),
+        user_id=user.id,
+        token_hash=refresh_token_hash(raw_refresh),
+        family_id=random_id("family"),
+        created_at=now,
+        expires_at=now + timedelta(seconds=settings.refresh_token_ttl_seconds),
     )
+    db.add(refresh)
     db.commit()
+    return {
+        "access_token": issue_token(user, settings),
+        "refresh_token": raw_refresh,
+        "expires_in": settings.access_token_ttl_seconds,
+        "user": user_response(user),
+    }
+
+
+def reset_login_attempt(db: Session, identifier: str, ip_address: str) -> None:
+    attempt = db.scalar(
+        select(LoginAttempt).where(
+            LoginAttempt.identifier == identifier,
+            LoginAttempt.ip_address == ip_address,
+        )
+    )
+    if attempt:
+        attempt.failed_count = 0
+        attempt.blocked_until = None
+        attempt.updated_at = utc_now()
+
+
+def record_failed_login(db: Session, identifier: str, ip_address: str, settings: Settings) -> bool:
+    now = utc_now()
+    attempt = db.scalar(
+        select(LoginAttempt).where(
+            LoginAttempt.identifier == identifier,
+            LoginAttempt.ip_address == ip_address,
+        )
+    )
+    if attempt is None:
+        attempt = LoginAttempt(
+            identifier=identifier,
+            ip_address=ip_address,
+            failed_count=0,
+            window_started_at=now,
+            updated_at=now,
+        )
+        db.add(attempt)
+    elif (now - attempt.window_started_at).total_seconds() >= settings.login_rate_limit_window_seconds:
+        attempt.failed_count = 0
+        attempt.window_started_at = now
+    attempt.failed_count += 1
+    attempt.updated_at = now
+    if attempt.failed_count >= settings.login_rate_limit_attempts:
+        attempt.blocked_until = now + timedelta(seconds=settings.login_rate_limit_block_seconds)
+    db.commit()
+    return attempt.blocked_until is not None and attempt.blocked_until > now
+
+
+def safe_authentication_error() -> HTTPException:
+    return HTTPException(status_code=401, detail="Invalid username or password")
+
+
+def invalidate_fallback_codes(
+    db: Session,
+    session_id: str,
+    student_id: str | None = None,
+    status: str = "CANCELLED",
+) -> int:
+    query = db.query(FallbackCode).filter(
+        FallbackCode.session_id == session_id,
+        FallbackCode.status.in_(["ACTIVE", "PENDING_INSPECTION"]),
+    )
+    if student_id is not None:
+        query = query.filter(FallbackCode.student_id == student_id)
+    return query.update({"status": status}, synchronize_session=False)
 
 
 def get_user(
@@ -85,6 +214,11 @@ def get_user(
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Bearer token required")
     payload = decode_token(authorization.split(" ", 1)[1], request.app.state.settings)
+    if payload.get("typ") not in {None, "access"}:
+        raise HTTPException(status_code=401, detail="Invalid access token")
+    jti = payload.get("jti")
+    if jti and db.get(RevokedAccessToken, jti):
+        raise HTTPException(status_code=401, detail="Session has been revoked")
     user = db.get(User, payload.get("sub"))
     if not user or not user.active or user.role != payload.get("role"):
         raise HTTPException(status_code=401, detail="User is not active")
@@ -103,6 +237,7 @@ def require_roles(*roles: str) -> Callable:
 def expire_if_needed(db: Session, session: AttendanceSession, actor: str) -> bool:
     if session.closed_at is None and session.expires_at <= utc_now():
         session.closed_at = utc_now()
+        invalidate_fallback_codes(db, session.id)
         audit(db, actor, "SESSION_EXPIRED", session.id, "EXPIRED")
         db.commit()
         return True
@@ -134,7 +269,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allow_headers=["*"],
         )
 
-    if settings.auto_create_db:
+    if settings.auto_create_db and settings.allow_demo_login:
         with factory() as db:
             seed_demo_users(db)
 
@@ -147,12 +282,196 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def root() -> dict:
         return {"service": "smart-attendance-backend", "status": "ok"}
 
+    @application.post("/auth/login", response_model=LoginResponse)
+    def login(request: LoginRequest, http_request: Request, db: Session = Depends(db_dependency)):
+        identifier = normalize_identifier(request.identifier)
+        ip_address = http_request.client.host if http_request.client else "unknown"
+        attempt = db.scalar(
+            select(LoginAttempt).where(
+                LoginAttempt.identifier == identifier,
+                LoginAttempt.ip_address == ip_address,
+            )
+        )
+        now = utc_now()
+        if attempt and attempt.blocked_until and attempt.blocked_until > now:
+            raise HTTPException(status_code=429, detail="Too many login attempts. Try again later.")
+        user = db.scalar(
+            select(User).where(
+                (func.lower(User.username) == identifier)
+                | (func.lower(User.email) == identifier)
+            )
+        )
+        if not user or not user.active or not verify_password(request.password, user.password_hash):
+            blocked = record_failed_login(db, identifier, ip_address, settings)
+            if blocked:
+                raise HTTPException(status_code=429, detail="Too many login attempts. Try again later.")
+            raise safe_authentication_error()
+        reset_login_attempt(db, identifier, ip_address)
+        audit(db, user.id, "AUTH_LOGIN", user.id, "OK")
+        db.commit()
+        return issue_login_tokens(db, user, settings)
+
     @application.post("/auth/demo-login", response_model=LoginResponse)
-    def demo_login(request: LoginRequest, db: Session = Depends(db_dependency)):
+    def demo_login(request: DemoLoginRequest, db: Session = Depends(db_dependency)):
+        if not settings.allow_demo_login or settings.app_env.lower() in {"production", "prod"}:
+            raise HTTPException(status_code=404, detail="Development demo login is disabled")
         user = db.scalar(select(User).where(User.id == request.user_id, User.active.is_(True)))
         if not user:
-            raise HTTPException(status_code=401, detail="Unknown demo user")
-        return {"access_token": issue_token(user, settings), "user": UserResponse.model_validate(user, from_attributes=True)}
+            raise safe_authentication_error()
+        audit(db, user.id, "AUTH_DEMO_LOGIN", user.id, "OK")
+        db.commit()
+        return issue_login_tokens(db, user, settings)
+
+    @application.post("/auth/refresh", response_model=LoginResponse)
+    def refresh_access_token(request: RefreshRequest, db: Session = Depends(db_dependency)):
+        now = utc_now()
+        token = db.scalar(
+            select(RefreshToken).where(RefreshToken.token_hash == refresh_token_hash(request.refresh_token))
+        )
+        if not token:
+            raise HTTPException(status_code=401, detail="Invalid refresh token")
+        if token.revoked_at is not None:
+            db.query(RefreshToken).filter(
+                RefreshToken.family_id == token.family_id,
+                RefreshToken.revoked_at.is_(None),
+            ).update({"revoked_at": now}, synchronize_session=False)
+            audit(db, token.user_id, "AUTH_REFRESH_REUSE", token.id, "REVOKED")
+            db.commit()
+            raise HTTPException(status_code=401, detail="Refresh token has been revoked")
+        user = db.get(User, token.user_id)
+        if not user or not user.active or token.expires_at <= now:
+            token.revoked_at = now
+            db.commit()
+            raise HTTPException(status_code=401, detail="Invalid refresh token")
+        raw_refresh = new_refresh_token()
+        replacement = RefreshToken(
+            id=random_id("refresh"),
+            user_id=user.id,
+            token_hash=refresh_token_hash(raw_refresh),
+            family_id=token.family_id,
+            created_at=now,
+            expires_at=now + timedelta(seconds=settings.refresh_token_ttl_seconds),
+        )
+        token.revoked_at = now
+        token.last_used_at = now
+        token.replaced_by_id = replacement.id
+        db.add(replacement)
+        audit(db, user.id, "AUTH_REFRESH", token.id, "ROTATED")
+        db.commit()
+        return {
+            "access_token": issue_token(user, settings),
+            "refresh_token": raw_refresh,
+            "expires_in": settings.access_token_ttl_seconds,
+            "user": user_response(user),
+        }
+
+    @application.post("/auth/logout")
+    def logout(
+        request: LogoutRequest,
+        http_request: Request,
+        db: Session = Depends(db_dependency),
+    ):
+        now = utc_now()
+        user_id = "anonymous"
+        if request.refresh_token:
+            token = db.scalar(
+                select(RefreshToken).where(RefreshToken.token_hash == refresh_token_hash(request.refresh_token))
+            )
+            if token:
+                user_id = token.user_id
+                if token.revoked_at is None:
+                    token.revoked_at = now
+        authorization = http_request.headers.get("authorization", "")
+        if authorization.lower().startswith("bearer "):
+            try:
+                payload = decode_token(authorization.split(" ", 1)[1], settings)
+                jti = payload.get("jti")
+                if jti and not db.get(RevokedAccessToken, jti):
+                    db.add(RevokedAccessToken(
+                        jti=jti,
+                        user_id=str(payload.get("sub")),
+                        expires_at=datetime.fromtimestamp(int(payload["exp"]), tz=UTC).replace(tzinfo=None),
+                        revoked_at=now,
+                    ))
+                    user_id = str(payload.get("sub"))
+            except HTTPException:
+                pass
+        audit(db, user_id, "AUTH_LOGOUT", user_id, "OK")
+        db.commit()
+        return {"status": "LOGGED_OUT"}
+
+    @application.get("/auth/me", response_model=UserResponse)
+    def current_user(user: User = Depends(get_user)):
+        return user_response(user)
+
+    @application.get("/admin/users", response_model=list[UserResponse])
+    def list_users(
+        _: User = Depends(require_roles("admin")),
+        db: Session = Depends(db_dependency),
+    ):
+        return [user_response(user) for user in db.scalars(select(User).order_by(User.username)).all()]
+
+    @application.post("/admin/users", response_model=UserResponse, status_code=201)
+    def create_user(
+        request: CreateUserRequest,
+        admin: User = Depends(require_roles("admin")),
+        db: Session = Depends(db_dependency),
+    ):
+        username = normalize_identifier(request.username)
+        email = normalize_identifier(request.email) if request.email else None
+        if db.scalar(select(User.id).where(func.lower(User.username) == username)):
+            raise HTTPException(status_code=409, detail="Username is already in use")
+        if email and db.scalar(select(User.id).where(func.lower(User.email) == email)):
+            raise HTTPException(status_code=409, detail="Email is already in use")
+        now = utc_now()
+        user = User(
+            id=random_id("user"),
+            name=request.name.strip(),
+            username=username,
+            email=email,
+            role=request.role,
+            active=request.active,
+            password_hash=hash_password(request.password),
+            created_at=now,
+            updated_at=now,
+            failed_login_attempts=0,
+        )
+        db.add(user)
+        audit(db, admin.id, "USER_CREATED", user.id, request.role)
+        db.commit()
+        return user_response(user)
+
+    @application.patch("/admin/users/{user_id}", response_model=UserResponse)
+    def update_user(
+        user_id: str,
+        request: UpdateUserRequest,
+        admin: User = Depends(require_roles("admin")),
+        db: Session = Depends(db_dependency),
+    ):
+        user = db.get(User, user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+        if user.id == admin.id and (request.active is False or request.role not in {None, "admin"}):
+            raise HTTPException(status_code=400, detail="An administrator cannot remove their own access")
+        if request.email is not None:
+            email = normalize_identifier(request.email) or None
+            if email and db.scalar(select(User.id).where(func.lower(User.email) == email, User.id != user.id)):
+                raise HTTPException(status_code=409, detail="Email is already in use")
+            user.email = email
+        if request.name is not None:
+            user.name = request.name.strip()
+        if request.password is not None:
+            user.password_hash = hash_password(request.password)
+            user.failed_login_attempts = 0
+            user.locked_until = None
+        if request.role is not None:
+            user.role = request.role
+        if request.active is not None:
+            user.active = request.active
+        user.updated_at = utc_now()
+        audit(db, admin.id, "USER_UPDATED", user.id, "OK")
+        db.commit()
+        return user_response(user)
 
     @application.post("/sessions/start", response_model=SessionResponse)
     def start_session(
@@ -343,6 +662,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     marked_at=utc_now(),
                 )
             )
+            invalidate_fallback_codes(db, session.id, student.id)
             db.commit()
         except IntegrityError as error:
             db.rollback()
@@ -450,6 +770,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             audit(db, student.id, "FALLBACK_CODE_SUBMIT", matching.id, "WRONG_STUDENT")
             db.commit()
             raise HTTPException(status_code=403, detail="Fallback code was issued for another student")
+        if db.scalar(
+            select(AttendanceRecord.id).where(
+                AttendanceRecord.session_id == matching.session_id,
+                AttendanceRecord.student_id == student.id,
+            )
+        ) is not None:
+            matching.status = "CANCELLED"
+            audit(db, student.id, "FALLBACK_CODE_SUBMIT", matching.id, "DUPLICATE_ATTENDANCE")
+            db.commit()
+            raise HTTPException(status_code=409, detail="Attendance already marked")
         matching.status = "PENDING_INSPECTION"
         audit(db, student.id, "FALLBACK_CODE_SUBMIT", matching.id, "PENDING_INSPECTION")
         db.commit()
@@ -501,6 +831,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if expire_fallback(code, db, student.id):
             db.commit()
             raise HTTPException(status_code=400, detail="Code is invalid or expired")
+        if db.scalar(
+            select(AttendanceRecord.id).where(
+                AttendanceRecord.session_id == code.session_id,
+                AttendanceRecord.student_id == student.id,
+            )
+        ) is not None:
+            code.status = "CANCELLED"
+            audit(db, student.id, "FALLBACK_CODE_VERIFY", code_id, "DUPLICATE_ATTENDANCE")
+            db.commit()
+            raise HTTPException(status_code=409, detail="Attendance already marked")
         if not __import__("hmac").compare_digest(code.code_digest, digest_code(code_id, request.code, settings)):
             code.attempts += 1
             if code.attempts >= 5:
@@ -528,6 +868,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if expire_fallback(code, db, faculty.id):
             db.commit()
             raise HTTPException(status_code=409, detail="Fallback request expired")
+        if db.scalar(
+            select(AttendanceRecord.id).where(
+                AttendanceRecord.session_id == code.session_id,
+                AttendanceRecord.student_id == code.student_id,
+            )
+        ) is not None:
+            code.status = "CANCELLED"
+            audit(db, faculty.id, "FALLBACK_CODE_CONFIRM", code_id, "DUPLICATE_ATTENDANCE")
+            db.commit()
+            raise HTTPException(status_code=409, detail="Attendance already marked")
         try:
             db.add(AttendanceRecord(session_id=code.session_id, student_id=code.student_id, method="FACULTY_CODE", marked_at=utc_now()))
             code.status = "LOCKED"
@@ -572,9 +922,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Session not found")
         if session.closed_at is None:
             session.closed_at = utc_now()
+            invalidate_fallback_codes(db, session.id)
             audit(db, faculty.id, "SESSION_CLOSED", session.id, "OK")
             db.commit()
         return {"status": "CLOSED"}
+
+    @application.get("/attendance/my")
+    def my_attendance(
+        student: User = Depends(require_roles("student")),
+        db: Session = Depends(db_dependency),
+    ):
+        rows = db.execute(
+            select(AttendanceRecord, AttendanceSession)
+            .join(AttendanceSession, AttendanceSession.id == AttendanceRecord.session_id)
+            .where(AttendanceRecord.student_id == student.id)
+            .order_by(AttendanceRecord.marked_at.desc())
+        ).all()
+        return [
+            {
+                "session_id": record.session_id,
+                "subject": session.subject,
+                "method": record.method,
+                "marked_at": timestamp(record.marked_at),
+            }
+            for record, session in rows
+        ]
 
     @application.get("/attendance/{session_id}")
     def list_attendance(
@@ -592,3 +964,4 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 app = create_app()
+

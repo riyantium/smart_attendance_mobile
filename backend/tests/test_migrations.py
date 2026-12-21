@@ -35,6 +35,12 @@ def _sqlite_url(path: Path) -> str:
 
 def _assert_secure_schema(engine) -> None:
     inspector = inspect(engine)
+    user_columns = {column["name"] for column in inspector.get_columns("users")}
+    assert user_columns >= {
+        "username", "email", "password_hash", "created_at", "updated_at",
+        "failed_login_attempts", "locked_until",
+    }
+    assert {"refresh_tokens", "revoked_access_tokens", "login_attempts"} <= set(inspector.get_table_names())
     challenge_columns = {column["name"]: column for column in inspector.get_columns("proximity_challenges")}
     assert challenge_columns["nonce"]["nullable"] is False
     assert challenge_columns["qr_token_digest"]["nullable"] is False
@@ -60,7 +66,7 @@ def test_fresh_database_migrates_zero_to_head_and_backend_starts(tmp_path: Path,
         with TestClient(app) as client:
             assert client.get("/health").status_code == 200
         with app.state.session_factory() as db:
-            assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0002_secure_gatt"
+            assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0003_real_authentication"
     finally:
         engine.dispose()
 
@@ -107,6 +113,7 @@ def test_recovery_from_partially_applied_secure_migration(tmp_path: Path, monkey
         row = connection.execute(text("SELECT nonce, qr_token_digest, protocol_version FROM proximity_challenges WHERE id='challenge-1'")).one()
         assert row == ("old-digest", "old-digest", 1)
         assert connection.execute(text("SELECT COUNT(*) FROM attendance_sessions")).scalar_one() == 1
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0002_secure_gatt"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0003_real_authentication"
     _assert_secure_schema(engine)
     engine.dispose()
+

@@ -24,11 +24,33 @@ automatically. Alembic remains the migration path for shared environments.
 are launched from the repository root. Do not delete or reset an existing
 database to recover a failed migration.
 
-The default development users are `faculty-1`, `student-1`, `student-2`, and
-`student-3`. This login mode is not production authentication.
+Demo users are created only when `ALLOW_DEMO_LOGIN=true` and are intended for
+controlled development testing. Demo login is disabled by default and rejected
+in production. Real accounts must be created or assigned passwords through the
+administrator CLI or an authenticated admin account.
 
 Copy `.env.example` to `.env`. Use a PostgreSQL URL later through
 `DATABASE_URL`, for example from Supabase. Keep `SECRET_KEY` only on the
 backend. BLE verification is explicit: `prototype` is discovery-only
 development mode; `secure_gatt` enables the Ed25519 challenge-response path.
-Neither mode makes demo login production authentication.
+Neither BLE mode changes authentication requirements.
+
+## Real authentication
+
+`POST /auth/login` accepts a username or email and password. Passwords are
+Argon2id hashes. Access tokens are short-lived; refresh tokens are opaque,
+stored only as hashes, rotated on use, and revoked on logout or reuse.
+
+The first administrator must be created interactively after migrations:
+
+```powershell
+python -m backend.app.admin_cli create-admin --username admin --name "System Administrator" --email admin@example.test
+python -m backend.app.admin_cli set-password --identifier faculty-1
+python -m backend.app.admin_cli set-password --identifier student-1
+```
+
+The commands prompt for passwords and never accept them as command-line
+arguments. Existing user IDs and attendance relationships remain unchanged.
+Administrators manage accounts through `/admin/users`; public registration is
+not exposed.
+

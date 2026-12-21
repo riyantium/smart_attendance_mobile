@@ -51,6 +51,8 @@ class _AttendanceHomeState extends State<AttendanceHome>
   final subject = TextEditingController(text: 'Data Structures');
   final qrToken = TextEditingController();
   final bleId = TextEditingController();
+  final username = TextEditingController();
+  final password = TextEditingController();
   ApiClient? api;
   final ble = BleService();
   final secureGatt = SecureGatt();
@@ -65,6 +67,8 @@ class _AttendanceHomeState extends State<AttendanceHome>
   final fallbackCode = TextEditingController();
   List<Map<String, dynamic>> pendingFallbacks = <Map<String, dynamic>>[];
   bool fallbackBusy = false;
+  bool authBusy = false;
+  bool obscurePassword = true;
 
   bool get isFaculty => user?['role'] == 'faculty' || user?['role'] == 'admin';
   bool get isStudent => user?['role'] == 'student';
@@ -93,17 +97,54 @@ class _AttendanceHomeState extends State<AttendanceHome>
 
   ApiClient get client => api ??= ApiClient(baseUrl: baseUrl.text.trim());
 
-  Future<void> login(String id) async {
+  Future<void> login(String identifier, String secret) async {
+    if (authBusy) return;
+    if (baseUrl.text.trim().isEmpty) {
+      setStatus('Enter the backend URL before signing in.');
+      return;
+    }
+    setState(() => authBusy = true);
     try {
-      if (user != null && user!['id'] != id) {
+      if (user != null && user!['username'] != identifier) {
         await _clearLocalSession();
       }
-      final result = await client.login(id);
+      final result = await client.login(identifier.trim(), secret);
       verificationMode = await client.verificationMode();
       setState(() => user = result);
       setStatus('Logged in as ${result['name']} (${result['role']}).');
     } catch (e) {
-      setStatus('Login failed: $e');
+      setStatus('Login failed: ${friendlyError(e)}');
+    } finally {
+      if (mounted) setState(() => authBusy = false);
+    }
+  }
+
+  Future<void> demoLogin(String id) async {
+    if (!kDebugMode || authBusy) return;
+    setState(() => authBusy = true);
+    try {
+      final result = await client.demoLogin(id);
+      verificationMode = await client.verificationMode();
+      setState(() => user = result);
+      setStatus('Development demo login: ${result['name']} (${result['role']}).');
+    } catch (e) {
+      setStatus('Demo login failed: ${friendlyError(e)}');
+    } finally {
+      if (mounted) setState(() => authBusy = false);
+    }
+  }
+
+  Future<void> restoreSession() async {
+    if (baseUrl.text.trim().isEmpty) return;
+    try {
+      final restored = await client.restoreSession();
+      if (restored != null && mounted) {
+        verificationMode = await client.verificationMode();
+        setState(() => user = restored);
+        setStatus('Session restored for ${restored['name']}.');
+      }
+    } catch (_) {
+      // Invalid credentials are cleared by ApiClient. Keep the login screen.
     }
   }
 
@@ -251,12 +292,14 @@ class _AttendanceHomeState extends State<AttendanceHome>
 
   Future<void> logout() async {
     await _clearLocalSession();
+    try {
+      await api?.logout();
+    } catch (_) {}
     if (!mounted) return;
     setState(() {
       user = null;
-      api?.accessToken = null;
     });
-    setStatus('Logged out. Select an account to continue.');
+    setStatus('Logged out. Sign in to continue.');
   }
 
   Future<void> refreshQr() async {
@@ -375,6 +418,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
     ble.onAdvertisingStateChanged = (active) {
       if (mounted) setState(() => advertising = active);
     };
+    unawaited(restoreSession());
   }
 
   @override
@@ -396,6 +440,8 @@ class _AttendanceHomeState extends State<AttendanceHome>
     qrToken.dispose();
     bleId.dispose();
     fallbackCode.dispose();
+    username.dispose();
+    password.dispose();
     super.dispose();
   }
 
@@ -436,34 +482,61 @@ class _AttendanceHomeState extends State<AttendanceHome>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Login',
+                  'Sign in',
                   style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                 ),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    FilledButton(
-                      onPressed: () => login('faculty-1'),
-                      child: const Text('Faculty'),
-                    ),
-                    OutlinedButton(
-                      onPressed: () => login('student-1'),
-                      child: const Text('Student 1'),
-                    ),
-                    OutlinedButton(
-                      onPressed: () => login('student-2'),
-                      child: const Text('Student 2'),
-                    ),
-                  ],
+                TextField(
+                  controller: username,
+                  enabled: !authBusy,
+                  textInputAction: TextInputAction.next,
+                  decoration: const InputDecoration(
+                    labelText: 'Username or email',
+                  ),
                 ),
+                TextField(
+                  controller: password,
+                  enabled: !authBusy,
+                  obscureText: obscurePassword,
+                  onSubmitted: (_) => login(username.text, password.text),
+                  decoration: InputDecoration(
+                    labelText: 'Password',
+                    suffixIcon: IconButton(
+                      tooltip: obscurePassword ? 'Show password' : 'Hide password',
+                      onPressed: authBusy
+                          ? null
+                          : () => setState(() => obscurePassword = !obscurePassword),
+                      icon: Icon(obscurePassword ? Icons.visibility : Icons.visibility_off),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  onPressed: authBusy ? null : () => login(username.text, password.text),
+                  icon: authBusy
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.login),
+                  label: Text(authBusy ? 'Signing in...' : 'Sign in'),
+                ),
+                if (kDebugMode) ...[
+                  const Divider(),
+                  const Text('Development-only demo login'),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      OutlinedButton(onPressed: authBusy ? null : () => demoLogin('faculty-1'), child: const Text('Demo faculty')),
+                      OutlinedButton(onPressed: authBusy ? null : () => demoLogin('student-1'), child: const Text('Demo student')),
+                    ],
+                  ),
+                ],
                 if (user != null) ...[
                   Text('${user!['name']} - ${user!['role']}'),
-                  TextButton(onPressed: logout, child: const Text('Log out')),
+                  TextButton(onPressed: authBusy ? null : logout, child: const Text('Log out')),
                 ],
               ],
             ),
           ),
         ),
+        if (user != null) ...[
         Card(
           child: Padding(
             padding: const EdgeInsets.all(12),
@@ -599,6 +672,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
             ),
           ),
         ),
+        ],
         Card(
           color: Theme.of(context).colorScheme.surfaceContainerHighest,
           child: Padding(
@@ -651,4 +725,5 @@ class _QrScannerPageState extends State<QrScannerPage> {
     body: MobileScanner(controller: _controller, onDetect: _handleCapture),
   );
 }
+
 

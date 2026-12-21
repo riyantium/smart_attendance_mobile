@@ -180,3 +180,44 @@ def test_fallback_rejection_and_expiry_are_single_use(client):
         "/faculty-codes/submit", headers=auth(student), json={"code": second["code"]}
     )
     assert expired.status_code == 400
+
+
+def test_fallback_submission_is_invalidated_after_attendance_is_recorded(client):
+    faculty = login(client, "faculty-1")
+    student = login(client, "student-1")
+    session = start_session(client, faculty)
+    code = client.post(
+        "/faculty-codes",
+        headers=auth(faculty),
+        json={"student_id": "student-1", "session_id": session["session_id"]},
+    ).json()
+    token = qr(client, faculty, session["session_id"])
+    marked = client.post(
+        "/attendance/verify",
+        headers=auth(student),
+        json={"qr_token": token, "ble_id": session["ble_id"], "ble_challenge": "development-placeholder-1234"},
+    )
+    assert marked.status_code == 200, marked.text
+    assert client.post(
+        "/faculty-codes/submit", headers=auth(student), json={"code": code["code"]}
+    ).status_code == 400
+
+    assert client.post(f"/sessions/{session['session_id']}/close", headers=auth(faculty)).status_code == 200
+    session2 = start_session(client, faculty)
+    code2 = client.post(
+        "/faculty-codes",
+        headers=auth(faculty),
+        json={"student_id": "student-1", "session_id": session2["session_id"]},
+    ).json()
+    token2 = qr(client, faculty, session2["session_id"])
+    assert client.post(
+        "/attendance/verify",
+        headers=auth(student),
+        json={"qr_token": token2, "ble_id": session2["ble_id"], "ble_challenge": "development-placeholder-1234"},
+    ).status_code == 200
+    assert client.post(
+        f"/faculty-codes/{code2['code_id']}/verify",
+        headers=auth(student),
+        json={"code": code2["code"]},
+    ).status_code == 400
+

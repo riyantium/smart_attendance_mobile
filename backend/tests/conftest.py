@@ -21,6 +21,7 @@ def client(tmp_path: Path):
         FALLBACK_TTL_SECONDS=300,
         BLE_VERIFICATION_MODE="prototype",
         AUTO_CREATE_DB=True,
+        ALLOW_DEMO_LOGIN=True,
     )
     with TestClient(create_app(settings)) as test_client:
         yield test_client
@@ -30,3 +31,4 @@ def login(client: TestClient, user_id: str) -> str:
     response = client.post("/auth/demo-login", json={"user_id": user_id})
     assert response.status_code == 200, response.text
     return response.json()["access_token"]
+

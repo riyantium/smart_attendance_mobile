@@ -20,7 +20,7 @@ def test_secure_gatt_challenge_signature_is_bound_and_one_time(tmp_path: Path):
     app = create_app(Settings(
         APP_ENV='development', DATABASE_URL=f'sqlite:///{tmp_path / "secure.db"}',
         SECRET_KEY='test-secret', BLE_VERIFICATION_MODE='secure_gatt', AUTO_CREATE_DB=True,
-        QR_TTL_SECONDS=30, SESSION_TTL_SECONDS=3600,
+        QR_TTL_SECONDS=30, SESSION_TTL_SECONDS=3600, ALLOW_DEMO_LOGIN=True,
     ))
     with TestClient(app) as client:
         faculty = _login(client, 'faculty-1')
@@ -62,7 +62,7 @@ def _secure_app(tmp_path: Path, **overrides):
     values = dict(
         APP_ENV='development', DATABASE_URL=f'sqlite:///{tmp_path / "secure-extra.db"}',
         SECRET_KEY='test-secret', BLE_VERIFICATION_MODE='secure_gatt', AUTO_CREATE_DB=True,
-        QR_TTL_SECONDS=30, SESSION_TTL_SECONDS=3600,
+        QR_TTL_SECONDS=30, SESSION_TTL_SECONDS=3600, ALLOW_DEMO_LOGIN=True,
     )
     values.update(overrides)
     return create_app(Settings(**values))
@@ -171,3 +171,4 @@ def test_concurrent_secure_verification_allows_only_one_attendance(tmp_path: Pat
         with ThreadPoolExecutor(max_workers=2) as pool:
             statuses = list(pool.map(lambda _: verify(), range(2)))
         assert sorted(statuses) == [200, 409]
+

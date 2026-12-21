@@ -1,19 +1,32 @@
 import 'dart:convert';
-
+import 'backend_config.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+class ApiException implements Exception {
+  ApiException(this.status, this.message);
+  final int status;
+  final String message;
+  @override
+  String toString() => message;
+}
+
+
 class ApiClient {
-  ApiClient({required this.baseUrl, FlutterSecureStorage? storage})
-    : _storage = storage ??
+  ApiClient({required this.baseUrl, FlutterSecureStorage? storage, http.Client? transport})
+    : _transport = transport ?? http.Client(), _storage = storage ??
           const FlutterSecureStorage(
             aOptions: AndroidOptions(encryptedSharedPreferences: true),
           );
 
   final String baseUrl;
   final FlutterSecureStorage _storage;
+  final http.Client _transport;
   String? accessToken;
   String? refreshToken;
+  String get _credentialKey => 'smart_attendance.auth.${BackendConfig.normalize(baseUrl)}';
+  Future<void>? _refreshing;
+  void Function()? onSessionExpired;
 
   Map<String, String> get _headers => {
     'Content-Type': 'application/json',
@@ -27,9 +40,9 @@ class ApiClient {
     bool retryAfterRefresh = true,
   }) async {
     final uri = Uri.parse('${baseUrl.replaceFirst(RegExp(r'/$'), '')}$path');
-    final request = http.Request(method, uri)..headers.addAll(_headers);
+    final request = http.Request(method, uri)..headers.addAll(_headers)..followRedirects = false;
     if (body != null) request.body = jsonEncode(body);
-    final response = await request.send().timeout(const Duration(seconds: 12));
+    final response = await _transport.send(request).timeout(const Duration(seconds: 12));
     final text = await response.stream.bytesToString();
     final decoded = text.isEmpty ? <String, dynamic>{} : jsonDecode(text);
     if (response.statusCode == 401 &&
@@ -38,19 +51,27 @@ class ApiClient {
         path != '/auth/refresh' &&
         path != '/auth/login') {
       try {
-        await _refreshAccessToken();
+        await (_refreshing ??= _refreshAccessToken().whenComplete(() => _refreshing = null));
         return await _requestAny(
           method,
           path,
           body: body,
           retryAfterRefresh: false,
         );
-      } catch (_) {
-        await clearCredentials();
+      } on ApiException catch (error) {
+        if (error.status == 401) {
+          await clearCredentials();
+          onSessionExpired?.call();
+        }
+        rethrow;
       }
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception(decoded is Map ? decoded['detail'] ?? text : text);
+      if (response.statusCode == 401 && !path.startsWith('/auth/')) {
+        await clearCredentials();
+        onSessionExpired?.call();
+      }
+      throw ApiException(response.statusCode, (decoded is Map ? decoded['detail'] ?? text : text).toString());
     }
     return decoded;
   }
@@ -79,15 +100,13 @@ class ApiClient {
     if (accessToken == null || refreshToken == null) {
       throw const FormatException('Authentication response did not contain tokens.');
     }
-    await _storage.write(key: 'smart_attendance.access_token', value: accessToken);
-    await _storage.write(key: 'smart_attendance.refresh_token', value: refreshToken);
+    await _storage.write(key: _credentialKey, value: jsonEncode({'access': accessToken, 'refresh': refreshToken}));
   }
 
   Future<void> clearCredentials() async {
     accessToken = null;
     refreshToken = null;
-    await _storage.delete(key: 'smart_attendance.access_token');
-    await _storage.delete(key: 'smart_attendance.refresh_token');
+    await _storage.delete(key: _credentialKey);
   }
 
   Future<Map<String, dynamic>> login(String identifier, String password) async {
@@ -118,13 +137,17 @@ class ApiClient {
   }
 
   Future<Map<String, dynamic>?> restoreSession() async {
-    accessToken = await _storage.read(key: 'smart_attendance.access_token');
-    refreshToken = await _storage.read(key: 'smart_attendance.refresh_token');
+    final saved = await _storage.read(key: _credentialKey);
+    if (saved == null) return null;
+    final credentials = jsonDecode(saved) as Map;
+    accessToken = credentials['access'] as String?;
+    refreshToken = credentials['refresh'] as String?;
     if (accessToken == null && refreshToken == null) return null;
     try {
       final result = await _request('GET', '/auth/me');
       return result;
-    } catch (_) {
+    } on ApiException catch (error) {
+      if (error.status != 401) rethrow;
       await clearCredentials();
       return null;
     }
@@ -235,6 +258,9 @@ class ApiClient {
 
   Future<List<dynamic>> attendance(String sessionId) async =>
       (await _requestAny('GET', '/attendance/$sessionId')) as List<dynamic>;
+
+  Future<List<dynamic>> myAttendance() async => (await _requestAny('GET', '/attendance/my')) as List<dynamic>;
+  Future<List<dynamic>> users() async => (await _requestAny('GET', '/admin/users')) as List<dynamic>;
 
   String _nonce() => DateTime.now().millisecondsSinceEpoch.toRadixString(36);
 }

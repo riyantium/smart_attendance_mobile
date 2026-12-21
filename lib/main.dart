@@ -14,6 +14,9 @@ import 'ble_protocol.dart';
 import 'ble_service.dart';
 import 'diagnostics_page.dart';
 import 'secure_gatt.dart';
+import 'backend_config.dart';
+import 'role_navigation.dart';
+import 'record_page.dart';
 
 void main() => runApp(const AttendanceApp());
 
@@ -28,6 +31,7 @@ class AttendanceApp extends StatelessWidget {
       useMaterial3: true,
     ),
     home: const AttendanceHome(),
+    darkTheme: ThemeData(useMaterial3: true, colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo, brightness: Brightness.dark)),
   );
 }
 
@@ -69,8 +73,12 @@ class _AttendanceHomeState extends State<AttendanceHome>
   bool fallbackBusy = false;
   bool authBusy = false;
   bool obscurePassword = true;
+  bool initializing = true;
+  int selectedPage = 0;
+  List<String> get destinations => roleDestinations[user?['role']] ?? const [];
+  String get page => destinations.isEmpty ? '' : destinations[selectedPage.clamp(0, destinations.length - 1)];
 
-  bool get isFaculty => user?['role'] == 'faculty' || user?['role'] == 'admin';
+  bool get isFaculty => user?['role'] == 'faculty';
   bool get isStudent => user?['role'] == 'student';
 
   String friendlyError(Object error) {
@@ -95,7 +103,11 @@ class _AttendanceHomeState extends State<AttendanceHome>
     if (mounted) setState(() => status = value);
   }
 
-  ApiClient get client => api ??= ApiClient(baseUrl: baseUrl.text.trim());
+  ApiClient get client => api ??= (ApiClient(baseUrl: BackendConfig.normalize(baseUrl.text, production: kReleaseMode))
+    ..onSessionExpired = () {
+      unawaited(_clearLocalSession());
+      if (mounted) setState(() { user = null; selectedPage = 0; status = 'Your session expired. Sign in again.'; });
+    });
 
   Future<void> login(String identifier, String secret) async {
     if (authBusy) return;
@@ -110,7 +122,8 @@ class _AttendanceHomeState extends State<AttendanceHome>
       }
       final result = await client.login(identifier.trim(), secret);
       verificationMode = await client.verificationMode();
-      setState(() => user = result);
+      setState(() { user = result; selectedPage = 0; });
+      password.clear();
       setStatus('Logged in as ${result['name']} (${result['role']}).');
     } catch (e) {
       setStatus('Login failed: ${friendlyError(e)}');
@@ -123,9 +136,10 @@ class _AttendanceHomeState extends State<AttendanceHome>
     if (!kDebugMode || authBusy) return;
     setState(() => authBusy = true);
     try {
+      await _clearLocalSession();
       final result = await client.demoLogin(id);
       verificationMode = await client.verificationMode();
-      setState(() => user = result);
+      setState(() { user = result; selectedPage = 0; });
       setStatus('Development demo login: ${result['name']} (${result['role']}).');
     } catch (e) {
       setStatus('Demo login failed: ${friendlyError(e)}');
@@ -144,8 +158,40 @@ class _AttendanceHomeState extends State<AttendanceHome>
         setStatus('Session restored for ${restored['name']}.');
       }
     } catch (_) {
-      // Invalid credentials are cleared by ApiClient. Keep the login screen.
+      setStatus('Backend unavailable. Credentials are saved; retry when connected.');
     }
+  }
+
+  Future<void> initialize() async {
+    try {
+      final saved = kReleaseMode ? configuredBackendUrl : await BackendConfig.load();
+      if (saved != null && saved.isNotEmpty) baseUrl.text = BackendConfig.normalize(saved, production: kReleaseMode);
+      await restoreSession();
+    } catch (error) {
+      setStatus('Configuration could not be loaded: $error');
+    } finally {
+      if (mounted) setState(() => initializing = false);
+    }
+  }
+
+  Future<void> configureBackend() async {
+    final input = TextEditingController(text: baseUrl.text);
+    final value = await showDialog<String>(context: context, builder: (context) => AlertDialog(
+      title: const Text('Development backend'), content: TextField(controller: input),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, input.text), child: const Text('Save'))],
+    ));
+    if (value == null) return;
+    try {
+      final normalized = BackendConfig.normalize(value);
+      if (normalized != baseUrl.text) {
+        await logout();
+        await BackendConfig.save(normalized);
+        baseUrl.text = normalized;
+        api = null;
+      }
+      await restoreSession();
+    } catch (error) { setStatus('$error'); }
   }
 
   Future<void> startSession() async {
@@ -418,7 +464,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
     ble.onAdvertisingStateChanged = (active) {
       if (mounted) setState(() => advertising = active);
     };
-    unawaited(restoreSession());
+    unawaited(initialize());
   }
 
   @override
@@ -447,21 +493,19 @@ class _AttendanceHomeState extends State<AttendanceHome>
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Smart Attendance Mobile')),
-    body: ListView(
+    appBar: AppBar(title: const Text('Smart Attendance Mobile'), actions: [
+      if (!kReleaseMode) IconButton(onPressed: configureBackend, icon: const Icon(Icons.settings), tooltip: 'Development settings'),
+    ]),
+    bottomNavigationBar: destinations.isEmpty ? null : NavigationBar(
+      selectedIndex: selectedPage,
+      onDestinationSelected: (index) => setState(() => selectedPage = index),
+      destinations: destinations.map((label) => NavigationDestination(icon: const Icon(Icons.school_outlined), label: label)).toList(),
+    ),
+    body: initializing ? const Center(child: CircularProgressIndicator()) : ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        TextField(
-          controller: baseUrl,
-          decoration: const InputDecoration(
-            labelText: 'Backend URL',
-            hintText: kReleaseMode
-                ? 'https://attendance.example'
-                : 'http://10.0.2.2:8000',
-          ),
-          onChanged: (_) => api = null,
-        ),
-        Align(
+        if (user == null) TextButton(onPressed: restoreSession, child: const Text('Retry saved session')),
+        if (!kReleaseMode && (user == null || page == 'Profile')) Align(
           alignment: Alignment.centerRight,
           child: TextButton.icon(
             onPressed: () => Navigator.push(
@@ -475,7 +519,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
           ),
         ),
         const SizedBox(height: 12),
-        Card(
+        if (user == null || page == 'Profile') Card(
           child: Padding(
             padding: const EdgeInsets.all(12),
             child: Column(
@@ -537,7 +581,13 @@ class _AttendanceHomeState extends State<AttendanceHome>
           ),
         ),
         if (user != null) ...[
-        Card(
+        if (isStudent && page == 'Attendance History') RecordPage(key: const ValueKey('history'), load: client.myAttendance, title: 'My attendance'),
+        if (isFaculty && page == 'Attendance Records')
+          if (session == null) const Text('Open a session to view its attendance records.')
+          else RecordPage(key: ValueKey(session!['session_id']), load: () => client.attendance(session!['session_id'] as String), title: 'Session attendance'),
+        if (user?['role'] == 'admin' && page == 'User Management') RecordPage(key: const ValueKey('users'), load: client.users, title: 'Accounts — editing remains available through the admin API'),
+        if (page == 'Home') Card(child: Padding(padding: const EdgeInsets.all(16), child: Text('Welcome, ${user!['name']}. Choose a destination to continue.'))),
+        if (isFaculty && page == 'Attendance Sessions') Card(
           child: Padding(
             padding: const EdgeInsets.all(12),
             child: Column(
@@ -621,7 +671,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
             ),
           ),
         ),
-        Card(
+        if (isStudent && page == 'Mark Attendance') Card(
           child: Padding(
             padding: const EdgeInsets.all(12),
             child: Column(

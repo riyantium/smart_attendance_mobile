@@ -1,0 +1,38 @@
+import 'dart:convert';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:smart_attendance_mobile/api_client.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+  test('restart restores tokens only for their backend; logout persists', () async {
+    final transport = MockClient((request) async {
+      if (request.url.path == '/auth/login') return http.Response(jsonEncode({'access_token': 'access', 'refresh_token': 'refresh', 'user': {'role': 'student'}}), 200);
+      if (request.url.path == '/auth/me') {
+        expect(request.headers['Authorization'], 'Bearer access');
+        return http.Response('{"role":"student"}', 200);
+      }
+      return http.Response('{}', 200);
+    });
+    final first = ApiClient(baseUrl: 'https://one.example', transport: transport);
+    await first.login('student', 'password');
+    final restored = ApiClient(baseUrl: 'https://one.example', transport: transport);
+    expect((await restored.restoreSession())?['role'], 'student');
+    expect(await ApiClient(baseUrl: 'https://two.example', transport: transport).restoreSession(), isNull);
+    await restored.logout();
+    expect(await ApiClient(baseUrl: 'https://one.example', transport: transport).restoreSession(), isNull);
+  });
+  test('network failure preserves credentials; revoked refresh clears them', () async {
+    final login = ApiClient(baseUrl: 'https://one.example', transport: MockClient((_) async => http.Response('{"access_token":"access","refresh_token":"refresh","user":{}}', 200)));
+    await login.login('student', 'password');
+    final offline = ApiClient(baseUrl: 'https://one.example', transport: MockClient((_) async => throw http.ClientException('offline')));
+    await expectLater(offline.restoreSession(), throwsA(isA<http.ClientException>()));
+    expect(offline.refreshToken, 'refresh');
+    final revoked = ApiClient(baseUrl: 'https://one.example', transport: MockClient((_) async => http.Response('{"detail":"revoked"}', 401)));
+    expect(await revoked.restoreSession(), isNull);
+    expect(revoked.refreshToken, isNull);
+  });
+}

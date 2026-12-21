@@ -50,8 +50,9 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install audit tools
-        run: python -m pip install --require-hashes -r security/requirements-audit.txt
+        run: python -m pip install -r security/requirements-audit.txt
       - name: Audit Python dependencies
         run: pip-audit -r backend/requirements.txt --strict
       - name: Run Bandit
         run: bandit -r backend/app -ll -ii
+

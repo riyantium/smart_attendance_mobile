@@ -4,8 +4,6 @@
 
 import 'dart:convert';
 import 'dart:async';
-import 'dart:typed_data';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -653,3 +651,4 @@ class _QrScannerPageState extends State<QrScannerPage> {
     body: MobileScanner(controller: _controller, onDetect: _handleCapture),
   );
 }
+

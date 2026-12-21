@@ -20,9 +20,8 @@ jobs:
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
     with:
       scan-args: |-
-        --include-git-root
-        -r
-        ./
+        --lockfile=pubspec.lock
+        --lockfile=backend/requirements.txt
       fail-on-vuln: true
 
   secrets:

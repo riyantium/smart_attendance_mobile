@@ -29,11 +29,54 @@ android {
         versionName = flutter.versionName
     }
 
+    val releaseStoreFile = providers.gradleProperty("RELEASE_STORE_FILE")
+        .orElse(providers.environmentVariable("ANDROID_KEYSTORE_PATH"))
+        .orNull
+    val releaseStorePassword = providers.gradleProperty("RELEASE_STORE_PASSWORD")
+        .orElse(providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD"))
+        .orNull
+    val releaseKeyAlias = providers.gradleProperty("RELEASE_KEY_ALIAS")
+        .orElse(providers.environmentVariable("ANDROID_KEY_ALIAS"))
+        .orNull
+    val releaseKeyPassword = providers.gradleProperty("RELEASE_KEY_PASSWORD")
+        .orElse(providers.environmentVariable("ANDROID_KEY_PASSWORD"))
+        .orNull
+
+    val releaseRequested = gradle.startParameter.taskNames.any {
+        it.contains("release", ignoreCase = true)
+    }
+    if (releaseRequested && listOf(
+            releaseStoreFile,
+            releaseStorePassword,
+            releaseKeyAlias,
+            releaseKeyPassword,
+        ).any { it.isNullOrBlank() }) {
+        throw GradleException(
+            "Release signing is not configured. Supply the four RELEASE_* or ANDROID_* signing values; never use the debug key."
+        )
+    }
+
+    signingConfigs {
+        create("release") {
+            if (!releaseStoreFile.isNullOrBlank()) storeFile = file(releaseStoreFile)
+            if (!releaseStorePassword.isNullOrBlank()) storePassword = releaseStorePassword
+            if (!releaseKeyAlias.isNullOrBlank()) keyAlias = releaseKeyAlias
+            if (!releaseKeyPassword.isNullOrBlank()) keyPassword = releaseKeyPassword
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Release builds must use an explicitly supplied keystore. Never
+            // fall back to the debug key for a distributable artifact.
+            signingConfig = signingConfigs.getByName("release")
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 }

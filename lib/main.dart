@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -41,7 +42,14 @@ class AttendanceHome extends StatefulWidget {
 
 class _AttendanceHomeState extends State<AttendanceHome>
     with WidgetsBindingObserver {
-  final baseUrl = TextEditingController(text: 'http://10.0.2.2:8000');
+  static const configuredBackendUrl = String.fromEnvironment('BACKEND_URL');
+  final baseUrl = TextEditingController(
+    text: kReleaseMode
+        ? configuredBackendUrl
+        : (configuredBackendUrl.isEmpty
+              ? 'http://10.0.2.2:8000'
+              : configuredBackendUrl),
+  );
   final subject = TextEditingController(text: 'Data Structures');
   final qrToken = TextEditingController();
   final bleId = TextEditingController();
@@ -403,7 +411,9 @@ class _AttendanceHomeState extends State<AttendanceHome>
           controller: baseUrl,
           decoration: const InputDecoration(
             labelText: 'Backend URL',
-            hintText: 'http://10.0.2.2:8000',
+            hintText: kReleaseMode
+                ? 'https://attendance.example'
+                : 'http://10.0.2.2:8000',
           ),
           onChanged: (_) => api = null,
         ),

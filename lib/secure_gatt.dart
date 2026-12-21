@@ -9,7 +9,10 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 /// requests. The secure-storage plugin delegates persistence to Android Keystore.
 class SecureGatt {
   SecureGatt({FlutterSecureStorage? storage})
-      : _storage = storage ?? const FlutterSecureStorage();
+      : _storage = storage ??
+            const FlutterSecureStorage(
+              aOptions: AndroidOptions(encryptedSharedPreferences: true),
+            );
 
   static const protocolVersion = 1;
   final FlutterSecureStorage _storage;

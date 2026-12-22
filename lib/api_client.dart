@@ -1,5 +1,7 @@
 import 'dart:convert';
+
 import 'backend_config.dart';
+
 import 'package:http/http.dart' as http;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -11,20 +13,25 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
-
 class ApiClient {
-  ApiClient({required this.baseUrl, FlutterSecureStorage? storage, http.Client? transport})
-    : _transport = transport ?? http.Client(), _storage = storage ??
-          const FlutterSecureStorage(
-            aOptions: AndroidOptions(encryptedSharedPreferences: true),
-          );
+  ApiClient({
+    required this.baseUrl,
+    FlutterSecureStorage? storage,
+    http.Client? transport,
+  }) : _transport = transport ?? http.Client(),
+       _storage =
+           storage ??
+           const FlutterSecureStorage(
+             aOptions: AndroidOptions(encryptedSharedPreferences: true),
+           );
 
   final String baseUrl;
   final FlutterSecureStorage _storage;
   final http.Client _transport;
   String? accessToken;
   String? refreshToken;
-  String get _credentialKey => 'smart_attendance.auth.${BackendConfig.normalize(baseUrl)}';
+  String get _credentialKey =>
+      'smart_attendance.auth.${BackendConfig.normalize(baseUrl)}';
   Future<void>? _refreshing;
   void Function()? onSessionExpired;
 
@@ -40,9 +47,13 @@ class ApiClient {
     bool retryAfterRefresh = true,
   }) async {
     final uri = Uri.parse('${baseUrl.replaceFirst(RegExp(r'/$'), '')}$path');
-    final request = http.Request(method, uri)..headers.addAll(_headers)..followRedirects = false;
+    final request = http.Request(method, uri)
+      ..headers.addAll(_headers)
+      ..followRedirects = false;
     if (body != null) request.body = jsonEncode(body);
-    final response = await _transport.send(request).timeout(const Duration(seconds: 12));
+    final response = await _transport
+        .send(request)
+        .timeout(const Duration(seconds: 12));
     final text = await response.stream.bytesToString();
     final decoded = text.isEmpty ? <String, dynamic>{} : jsonDecode(text);
     if (response.statusCode == 401 &&
@@ -51,7 +62,9 @@ class ApiClient {
         path != '/auth/refresh' &&
         path != '/auth/login') {
       try {
-        await (_refreshing ??= _refreshAccessToken().whenComplete(() => _refreshing = null));
+        await (_refreshing ??= _refreshAccessToken().whenComplete(
+          () => _refreshing = null,
+        ));
         return await _requestAny(
           method,
           path,
@@ -71,7 +84,10 @@ class ApiClient {
         await clearCredentials();
         onSessionExpired?.call();
       }
-      throw ApiException(response.statusCode, (decoded is Map ? decoded['detail'] ?? text : text).toString());
+      throw ApiException(
+        response.statusCode,
+        (decoded is Map ? decoded['detail'] ?? text : text).toString(),
+      );
     }
     return decoded;
   }
@@ -98,9 +114,14 @@ class ApiClient {
     accessToken = result['access_token'] as String?;
     refreshToken = result['refresh_token'] as String?;
     if (accessToken == null || refreshToken == null) {
-      throw const FormatException('Authentication response did not contain tokens.');
+      throw const FormatException(
+        'Authentication response did not contain tokens.',
+      );
     }
-    await _storage.write(key: _credentialKey, value: jsonEncode({'access': accessToken, 'refresh': refreshToken}));
+    await _storage.write(
+      key: _credentialKey,
+      value: jsonEncode({'access': accessToken, 'refresh': refreshToken}),
+    );
   }
 
   Future<void> clearCredentials() async {
@@ -120,14 +141,19 @@ class ApiClient {
   }
 
   Future<Map<String, dynamic>> demoLogin(String userId) async {
-    final result = await _request('POST', '/auth/demo-login', body: {'user_id': userId});
+    final result = await _request(
+      'POST',
+      '/auth/demo-login',
+      body: {'user_id': userId},
+    );
     await _storeCredentials(result);
     return Map<String, dynamic>.from(result['user'] as Map);
   }
 
   Future<void> _refreshAccessToken() async {
     final token = refreshToken;
-    if (token == null) throw const FormatException('No refresh token is available.');
+    if (token == null)
+      throw const FormatException('No refresh token is available.');
     final result = await _request(
       'POST',
       '/auth/refresh',
@@ -173,17 +199,20 @@ class ApiClient {
   Future<Map<String, dynamic>> registerGattKey({
     required String sessionId,
     required String publicKey,
-  }) => _request('POST', '/sessions/$sessionId/gatt-key', body: {
-        'algorithm': 'Ed25519',
-        'public_key': publicKey,
-      });
+  }) => _request(
+    'POST',
+    '/sessions/$sessionId/gatt-key',
+    body: {'algorithm': 'Ed25519', 'public_key': publicKey},
+  );
 
   Future<Map<String, dynamic>> issueProximityChallenge({
     required String sessionId,
     required String qrToken,
-  }) => _request('POST', '/sessions/$sessionId/proximity-challenges', body: {
-        'qr_token': qrToken,
-      });
+  }) => _request(
+    'POST',
+    '/sessions/$sessionId/proximity-challenges',
+    body: {'qr_token': qrToken},
+  );
 
   Future<Map<String, dynamic>> getQr(String sessionId) =>
       _request('GET', '/sessions/$sessionId/qr');
@@ -246,7 +275,9 @@ class ApiClient {
   }) => _request(
     'POST',
     '/faculty-codes/$codeId/reject',
-    body: {...?reason == null ? null : {'reason': reason}},
+    body: {
+      ...?reason == null ? null : {'reason': reason},
+    },
   );
 
   Future<List<dynamic>> pendingFallbacks(String sessionId) async =>
@@ -259,9 +290,13 @@ class ApiClient {
   Future<List<dynamic>> attendance(String sessionId) async =>
       (await _requestAny('GET', '/attendance/$sessionId')) as List<dynamic>;
 
-  Future<List<dynamic>> myAttendance() async => (await _requestAny('GET', '/attendance/my')) as List<dynamic>;
-  Future<List<dynamic>> users() async => (await _requestAny('GET', '/admin/users')) as List<dynamic>;
+  Future<List<dynamic>> facultySessions() async =>
+      (await _requestAny('GET', '/sessions')) as List<dynamic>;
+
+  Future<List<dynamic>> myAttendance() async =>
+      (await _requestAny('GET', '/attendance/my')) as List<dynamic>;
+  Future<List<dynamic>> users() async =>
+      (await _requestAny('GET', '/admin/users')) as List<dynamic>;
 
   String _nonce() => DateTime.now().millisecondsSinceEpoch.toRadixString(36);
 }
-

@@ -473,6 +473,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db.commit()
         return user_response(user)
 
+    @application.get("/sessions")
+    def list_own_sessions(
+        faculty: User = Depends(require_roles("faculty", "admin")),
+        db: Session = Depends(db_dependency),
+    ):
+        # Read-only history: never reopen a session or expose its nonce/key.
+        rows = db.scalars(
+            select(AttendanceSession)
+            .where(AttendanceSession.faculty_id == faculty.id)
+            .order_by(AttendanceSession.opened_at.desc(), AttendanceSession.id)
+        ).all()
+        now = epoch(utc_now())
+        return [
+            {
+                "session_id": row.id,
+                "subject": row.subject,
+                "opened_at": epoch(row.opened_at),
+                "expires_at": epoch(row.expires_at),
+                "closed_at": epoch(row.closed_at) if row.closed_at else None,
+                "status": "closed" if row.closed_at else (
+                    "expired" if epoch(row.expires_at) <= now else "active"
+                ),
+            }
+            for row in rows
+        ]
+
     @application.post("/sessions/start", response_model=SessionResponse)
     def start_session(
         request: StartSessionRequest,

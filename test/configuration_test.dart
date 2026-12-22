@@ -11,9 +11,18 @@ void main() {
     expect(await BackendConfig.load(), 'http://localhost:8000');
   });
   test('production and credential-bearing URLs are rejected', () {
-    expect(() => BackendConfig.normalize('http://localhost', production: true), throwsFormatException);
-    expect(() => BackendConfig.normalize('https://user:password@example.com'), throwsFormatException);
-    expect(() => BackendConfig.normalize('https://example.com?token=x'), throwsFormatException);
+    expect(
+      () => BackendConfig.normalize('http://localhost', production: true),
+      throwsFormatException,
+    );
+    expect(
+      () => BackendConfig.normalize('https://user:password@example.com'),
+      throwsFormatException,
+    );
+    expect(
+      () => BackendConfig.normalize('https://example.com?token=x'),
+      throwsFormatException,
+    );
   });
   test('role destinations exclude unauthorized screens', () {
     expect(roleDestinations['student'], isNot(contains('User Management')));

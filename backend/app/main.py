@@ -974,6 +974,51 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for record, session in rows
         ]
 
+    @application.get("/attendance/dashboard")
+    def student_dashboard(
+        student: User = Depends(require_roles("student")),
+        db: Session = Depends(db_dependency),
+    ):
+        """Return only the authenticated student's attendance summary and rows.
+
+        Week boundaries use UTC, Monday 00:00 through the current UTC instant.
+        The session count is distinct by session_id; one record is normally
+        enforced per student/session by the database constraint.
+        """
+        rows = db.execute(
+            select(AttendanceRecord, AttendanceSession)
+            .join(AttendanceSession, AttendanceSession.id == AttendanceRecord.session_id)
+            .where(AttendanceRecord.student_id == student.id)
+            .order_by(AttendanceRecord.marked_at.desc())
+        ).all()
+        now = utc_now()
+        week_start = datetime(now.year, now.month, now.day) - timedelta(days=now.weekday())
+        distinct_sessions = {record.session_id for record, _ in rows}
+        this_week = {
+            record.session_id
+            for record, _ in rows
+            if record.marked_at >= week_start
+        }
+        by_subject: dict[str, int] = {}
+        records = []
+        for record, session in rows:
+            by_subject[session.subject] = by_subject.get(session.subject, 0) + 1
+            records.append({
+                "session_id": record.session_id,
+                "subject": session.subject,
+                "method": record.method,
+                "marked_at": timestamp(record.marked_at),
+            })
+        return {
+            "student_name": student.name,
+            "total_sessions": len(distinct_sessions),
+            "sessions_this_week": len(this_week),
+            "subject_counts": by_subject,
+            "records": records,
+            "timezone": "UTC",
+            "week_starts": "Monday 00:00 UTC",
+        }
+
     @application.get("/attendance/{session_id}")
     def list_attendance(
         session_id: str,

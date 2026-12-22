@@ -71,7 +71,27 @@ class FacultySessionScreen extends StatelessWidget {
             ],
           ),
           if (qrToken.text.isNotEmpty)
-            Center(child: QrImageView(data: qrToken.text, size: 240)),
+            Center(
+              child: Container(
+                color: Colors.white,
+                padding: const EdgeInsets.all(16),
+                child: QrImageView(
+                  data: qrToken.text,
+                  size: 240,
+                  backgroundColor: Colors.white,
+                  gapless: true,
+                  errorCorrectionLevel: QrErrorCorrectLevel.M,
+                  eyeStyle: const QrEyeStyle(
+                    eyeShape: QrEyeShape.square,
+                    color: Colors.black,
+                  ),
+                  dataModuleStyle: const QrDataModuleStyle(
+                    dataModuleShape: QrDataModuleShape.square,
+                    color: Colors.black,
+                  ),
+                ),
+              ),
+            ),
           if (session != null)
             SelectableText(
               'BLE service: ${bleId.text}\nAdvertising: $advertising',

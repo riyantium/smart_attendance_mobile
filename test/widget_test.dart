@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
+
 import 'dart:typed_data';
+
 import 'package:smart_attendance_mobile/ble_protocol.dart';
 import 'package:smart_attendance_mobile/ble_service.dart';
 import 'package:smart_attendance_mobile/diagnostics.dart';
@@ -55,75 +57,98 @@ void main() {
 
   test('normalizes short and full Bluetooth UUID representations', () {
     expect(
-      BleProtocol.uuidEquals('a003', BleService.gattChallengeCharacteristicUuid),
+      BleProtocol.uuidEquals(
+        'a003',
+        BleService.gattChallengeCharacteristicUuid,
+      ),
       isTrue,
     );
     expect(
-      BleProtocol.uuidEquals('0xA004', BleService.gattResponseCharacteristicUuid),
+      BleProtocol.uuidEquals(
+        '0xA004',
+        BleService.gattResponseCharacteristicUuid,
+      ),
       isTrue,
     );
-    expect(
-      BleProtocol.uuidEquals('a002', BleProtocol.testServiceUuid),
-      isTrue,
-    );
+    expect(BleProtocol.uuidEquals('a002', BleProtocol.testServiceUuid), isTrue);
   });
 
   test('GATT frames fit the default ATT value and reassemble out of order', () {
-    final payload = Uint8List.fromList(List<int>.generate(40, (index) => index));
+    final payload = Uint8List.fromList(
+      List<int>.generate(40, (index) => index),
+    );
     final frames = GattFrames.encode(payload, messageId: 17);
     expect(frames, hasLength(3));
-    expect(frames.every((frame) => frame.length <= GattFrames.maxFrameBytes), isTrue);
+    expect(
+      frames.every((frame) => frame.length <= GattFrames.maxFrameBytes),
+      isTrue,
+    );
 
     final buffers = <String, GattFrameAssembly>{};
     expect(GattFrames.accept(buffers, 'faculty', frames[1]), isNull);
-    expect(GattFrames.accept(buffers, 'faculty', frames[1]), isNull); // duplicate
+    expect(
+      GattFrames.accept(buffers, 'faculty', frames[1]),
+      isNull,
+    ); // duplicate
     expect(GattFrames.accept(buffers, 'faculty', frames[0]), isNull);
     final result = GattFrames.accept(buffers, 'faculty', frames[2]);
     expect(result, orderedEquals(payload));
     expect(buffers, isEmpty);
   });
 
-  test('GATT frames reject conflicting duplicates and keep incomplete messages', () {
-    final frames = GattFrames.encode(Uint8List.fromList(List<int>.filled(30, 7)), messageId: 3);
-    final buffers = <String, GattFrameAssembly>{};
-    expect(GattFrames.accept(buffers, 'faculty', frames[0]), isNull);
-    final conflicting = Uint8List.fromList(frames[0]);
-    conflicting[GattFrames.maxFrameBytes - 1] = 8;
-    expect(GattFrames.accept(buffers, 'faculty', conflicting), isNull);
-    expect(buffers, isEmpty);
-    expect(GattFrames.accept(buffers, 'faculty', frames[1]), isNull);
-  });
+  test(
+    'GATT frames reject conflicting duplicates and keep incomplete messages',
+    () {
+      final frames = GattFrames.encode(
+        Uint8List.fromList(List<int>.filled(30, 7)),
+        messageId: 3,
+      );
+      final buffers = <String, GattFrameAssembly>{};
+      expect(GattFrames.accept(buffers, 'faculty', frames[0]), isNull);
+      final conflicting = Uint8List.fromList(frames[0]);
+      conflicting[GattFrames.maxFrameBytes - 1] = 8;
+      expect(GattFrames.accept(buffers, 'faculty', conflicting), isNull);
+      expect(buffers, isEmpty);
+      expect(GattFrames.accept(buffers, 'faculty', frames[1]), isNull);
+    },
+  );
 
-  test('GATT discovery reports the missing secure characteristic explicitly', () {
-    expect(
-      GattDiscovery.missingEntry(serviceFound: false, characteristics: const []),
-      contains('session service is missing'),
-    );
-    expect(
-      GattDiscovery.missingEntry(
-        serviceFound: true,
-        characteristics: const [BleService.gattResponseCharacteristicUuid],
-      ),
-      contains('challenge characteristic'),
-    );
-    expect(
-      GattDiscovery.missingEntry(
-        serviceFound: true,
-        characteristics: const [BleService.gattChallengeCharacteristicUuid],
-      ),
-      contains('response characteristic'),
-    );
-    expect(
-      GattDiscovery.missingEntry(
-        serviceFound: true,
-        characteristics: const [
-          'a003',
-          '0000a004-0000-1000-8000-00805f9b34fb',
-        ],
-      ),
-      isNull,
-    );
-  });
+  test(
+    'GATT discovery reports the missing secure characteristic explicitly',
+    () {
+      expect(
+        GattDiscovery.missingEntry(
+          serviceFound: false,
+          characteristics: const [],
+        ),
+        contains('session service is missing'),
+      );
+      expect(
+        GattDiscovery.missingEntry(
+          serviceFound: true,
+          characteristics: const [BleService.gattResponseCharacteristicUuid],
+        ),
+        contains('challenge characteristic'),
+      );
+      expect(
+        GattDiscovery.missingEntry(
+          serviceFound: true,
+          characteristics: const [BleService.gattChallengeCharacteristicUuid],
+        ),
+        contains('response characteristic'),
+      );
+      expect(
+        GattDiscovery.missingEntry(
+          serviceFound: true,
+          characteristics: const [
+            'a003',
+            '0000a004-0000-1000-8000-00805f9b34fb',
+          ],
+        ),
+        isNull,
+      );
+    },
+  );
 
   test('diagnostic log is bounded and exportable', () {
     final log = DiagnosticLog(maxEntries: 2);

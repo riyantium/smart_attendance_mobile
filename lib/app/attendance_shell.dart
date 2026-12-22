@@ -15,10 +15,11 @@ import '../diagnostics_page.dart';
 import '../secure_gatt.dart';
 import '../backend_config.dart';
 import '../role_navigation.dart';
-import '../shared/record_page.dart';
 import '../shared/profile_screen.dart';
 import '../features/auth/login_screen.dart';
 import '../features/student/attendance_screen.dart';
+import '../features/student/dashboard_screen.dart';
+import '../features/student/history_screen.dart';
 import '../features/student/qr_scanner_page.dart';
 import '../features/faculty/session_screen.dart';
 import '../features/faculty/records_screen.dart';
@@ -68,6 +69,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
   bool obscurePassword = true;
   bool initializing = true;
   int selectedPage = 0;
+  final studentDashboardKey = GlobalKey<StudentDashboardScreenState>();
   List<String> get destinations => roleDestinations[user?['role']] ?? const [];
   String get page => destinations.isEmpty
       ? ''
@@ -75,6 +77,12 @@ class _AttendanceHomeState extends State<AttendanceHome>
 
   bool get isFaculty => user?['role'] == 'faculty';
   bool get isStudent => user?['role'] == 'student';
+
+  Future<void> refreshCurrentPage() async {
+    if (isStudent && page == 'Home') {
+      await studentDashboardKey.currentState?.refresh();
+    }
+  }
 
   String friendlyError(Object error) {
     final message = error.toString().replaceFirst('Exception: ', '');
@@ -574,110 +582,129 @@ class _AttendanceHomeState extends State<AttendanceHome>
           ),
     body: initializing
         ? const Center(child: CircularProgressIndicator())
-        : ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              if (user == null)
-                TextButton(
-                  onPressed: restoreSession,
-                  child: const Text('Retry saved session'),
-                ),
-              if (!kReleaseMode && (user == null || page == 'Profile'))
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton.icon(
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => DiagnosticsPage(ble: ble, api: api),
-                      ),
-                    ),
-                    icon: const Icon(Icons.bug_report_outlined),
-                    label: const Text('BLE diagnostics'),
+        : RefreshIndicator(
+            onRefresh: refreshCurrentPage,
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                if (user == null)
+                  TextButton(
+                    onPressed: restoreSession,
+                    child: const Text('Retry saved session'),
                   ),
-                ),
-              const SizedBox(height: 12),
-              if (user != null && page == 'Profile')
-                ProfileScreen(user: user!, logout: logout),
-              if (user == null)
-                LoginScreen(
-                  username: username,
-                  password: password,
-                  authBusy: authBusy,
-                  obscurePassword: obscurePassword,
-                  user: user,
-                  login: login,
-                  demoLogin: demoLogin,
-                  logout: logout,
-                  togglePassword: () =>
-                      setState(() => obscurePassword = !obscurePassword),
-                ),
-
-              if (user != null) ...[
-                if (isStudent && page == 'Attendance History')
-                  RecordPage(
-                    key: const ValueKey('history'),
-                    load: client.myAttendance,
-                    title: 'My attendance',
-                  ),
-                if (isFaculty && page == 'Attendance Records')
-                  FacultyRecordsScreen(api: client),
-                if (user?['role'] == 'admin' && page == 'User Management')
-                  AdminUsersScreen(api: client),
-                if (page == 'Home')
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Text(
-                        'Welcome, ${user!['name']}. Choose a destination to continue.',
+                if (!kReleaseMode && (user == null || page == 'Profile'))
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => DiagnosticsPage(ble: ble, api: api),
+                        ),
                       ),
+                      icon: const Icon(Icons.bug_report_outlined),
+                      label: const Text('BLE diagnostics'),
                     ),
                   ),
-                if (isFaculty && page == 'Attendance Sessions')
-                  FacultySessionScreen(
-                    isFaculty: isFaculty,
-                    advertising: advertising,
-                    fallbackBusy: fallbackBusy,
-                    sessionBusy: sessionBusy,
-                    session: session,
-                    pendingFallbacks: pendingFallbacks,
-                    subject: subject,
-                    qrToken: qrToken,
-                    bleId: bleId,
-                    startSession: startSession,
-                    refreshQr: refreshQr,
-                    closeSession: closeSession,
-                    createFallback: createFallback,
-                    refreshFallbacks: refreshFallbacks,
-                    decideFallback: decideFallback,
+                const SizedBox(height: 12),
+                if (user != null && page == 'Profile')
+                  ProfileScreen(user: user!, logout: logout),
+                if (user == null)
+                  LoginScreen(
+                    username: username,
+                    password: password,
+                    authBusy: authBusy,
+                    obscurePassword: obscurePassword,
+                    user: user,
+                    login: login,
+                    demoLogin: demoLogin,
+                    logout: logout,
+                    togglePassword: () =>
+                        setState(() => obscurePassword = !obscurePassword),
                   ),
 
-                if (isStudent && page == 'Mark Attendance')
-                  StudentAttendanceScreen(
-                    isStudent: isStudent,
-                    scanning: scanning,
-                    qrToken: qrToken,
-                    bleId: bleId,
-                    fallbackCode: fallbackCode,
-                    openQrScanner: openQrScanner,
-                    scanBle: scanBle,
-                    verify: verify,
-                    submitFallbackCode: submitFallbackCode,
+                if (user != null) ...[
+                  if (isStudent && page == 'Attendance History')
+                    StudentHistoryScreen(
+                      key: const ValueKey('history'),
+                      api: client,
+                    ),
+                  if (isFaculty && page == 'Attendance Records')
+                    FacultyRecordsScreen(api: client),
+                  if (user?['role'] == 'admin' && page == 'User Management')
+                    AdminUsersScreen(api: client),
+                  if (isStudent && page == 'Home')
+                    StudentDashboardScreen(
+                      key: studentDashboardKey,
+                      api: client,
+                      onMarkAttendance: () => setState(
+                        () => selectedPage = destinations.indexOf(
+                          'Mark Attendance',
+                        ),
+                      ),
+                      onViewAll: () => setState(
+                        () => selectedPage = destinations.indexOf(
+                          'Attendance History',
+                        ),
+                      ),
+                    ),
+                  if (!isStudent && page == 'Home')
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          'Welcome, ${user!['name']}. Choose a destination to continue.',
+                        ),
+                      ),
+                    ),
+                  if (isFaculty && page == 'Attendance Sessions')
+                    FacultySessionScreen(
+                      isFaculty: isFaculty,
+                      advertising: advertising,
+                      fallbackBusy: fallbackBusy,
+                      sessionBusy: sessionBusy,
+                      session: session,
+                      pendingFallbacks: pendingFallbacks,
+                      subject: subject,
+                      qrToken: qrToken,
+                      bleId: bleId,
+                      startSession: startSession,
+                      refreshQr: refreshQr,
+                      closeSession: closeSession,
+                      createFallback: createFallback,
+                      refreshFallbacks: refreshFallbacks,
+                      decideFallback: decideFallback,
+                    ),
+
+                  if (isStudent && page == 'Mark Attendance')
+                    StudentAttendanceScreen(
+                      isStudent: isStudent,
+                      scanning: scanning,
+                      qrToken: qrToken,
+                      bleId: bleId,
+                      fallbackCode: fallbackCode,
+                      openQrScanner: openQrScanner,
+                      scanBle: scanBle,
+                      verify: verify,
+                      submitFallbackCode: submitFallbackCode,
+                    ),
+                ],
+                Card(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(status),
                   ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Use two physical Android phones for BLE testing. The Android emulator cannot test the Bluetooth radio.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
               ],
-              Card(
-                color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Text(status),
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Use two physical Android phones for BLE testing. The Android emulator cannot test the Bluetooth radio.',
-                style: TextStyle(color: Colors.black54),
-              ),
-            ],
+            ),
           ),
   );
 }

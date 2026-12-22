@@ -296,6 +296,9 @@ class ApiClient {
 
   Future<List<dynamic>> myAttendance() async =>
       (await _requestAny('GET', '/attendance/my')) as List<dynamic>;
+
+  Future<Map<String, dynamic>> studentDashboard() =>
+      _request('GET', '/attendance/dashboard');
   Future<List<dynamic>> users() async =>
       (await _requestAny('GET', '/admin/users')) as List<dynamic>;
 

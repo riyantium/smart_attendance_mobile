@@ -89,6 +89,15 @@ void main() {
           ],
           '/attendance/live' => [],
           '/attendance/my' => [],
+          '/attendance/dashboard' => {
+            'student_name': 'Test User',
+            'total_sessions': 2,
+            'sessions_this_week': 1,
+            'subject_counts': {'Testing': 2},
+            'records': [],
+            'timezone': 'UTC',
+            'week_starts': 'Monday 00:00 UTC',
+          },
           '/admin/users' => [],
           _ => <String, dynamic>{},
         };
@@ -113,7 +122,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(requests.take(2), ['/auth/me', '/health']);
       expect(
-        find.text('Welcome, Test User. Choose a destination to continue.'),
+        find.text(
+          role == 'student'
+              ? 'Welcome, Test User'
+              : 'Welcome, Test User. Choose a destination to continue.',
+        ),
         findsOneWidget,
       );
       if (role == 'faculty') {

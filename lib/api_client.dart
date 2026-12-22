@@ -6,9 +6,10 @@ import 'package:http/http.dart' as http;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class ApiException implements Exception {
-  ApiException(this.status, this.message);
+  ApiException(this.status, this.message, {this.code});
   final int status;
   final String message;
+  final String? code;
   @override
   String toString() => message;
 }
@@ -37,6 +38,13 @@ class ApiClient {
   Future<Map<String, dynamic>>? _facultyDashboardCache;
   void Function()? onSessionExpired;
 
+  bool _isAuthenticationError(Object? decoded) {
+    if (decoded is! Map) return false;
+    final detail = decoded['detail'];
+    final code = (detail is Map ? detail['code'] : decoded['code'])?.toString() ?? '';
+    return code.startsWith('AUTH_');
+  }
+
   Map<String, String> get _headers => {
     'Content-Type': 'application/json',
     if (accessToken != null) 'Authorization': 'Bearer $accessToken',
@@ -58,7 +66,9 @@ class ApiClient {
         .timeout(const Duration(seconds: 12));
     final text = await response.stream.bytesToString();
     final decoded = text.isEmpty ? <String, dynamic>{} : jsonDecode(text);
+    final authenticationError = _isAuthenticationError(decoded);
     if (response.statusCode == 401 &&
+        authenticationError &&
         retryAfterRefresh &&
         refreshToken != null &&
         path != '/auth/refresh' &&
@@ -74,6 +84,8 @@ class ApiClient {
           retryAfterRefresh: false,
         );
       } on ApiException catch (error) {
+        // A failed refresh proves the saved authentication pair is no longer
+        // usable. Business-operation 401 responses never enter this branch.
         if (error.status == 401) {
           await clearCredentials();
           onSessionExpired?.call();
@@ -82,13 +94,20 @@ class ApiClient {
       }
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      if (response.statusCode == 401 && !path.startsWith('/auth/')) {
+      if (response.statusCode == 401 &&
+          !path.startsWith('/auth/') &&
+          authenticationError) {
         await clearCredentials();
         onSessionExpired?.call();
       }
       throw ApiException(
         response.statusCode,
         (decoded is Map ? decoded['detail'] ?? text : text).toString(),
+        code: decoded is Map
+            ? ((decoded['detail'] is Map)
+                  ? decoded['detail']['code']?.toString()
+                  : decoded['code']?.toString())
+            : null,
       );
     }
     return decoded;
@@ -314,6 +333,9 @@ class ApiClient {
 
   Future<List<dynamic>> myAttendance() async =>
       (await _requestAny('GET', '/attendance/my')) as List<dynamic>;
+
+  Future<Map<String, dynamic>> attendanceStatus(String sessionId) async =>
+      _request('GET', '/attendance/status/$sessionId');
 
   Future<Map<String, dynamic>> studentDashboard({
     bool forceRefresh = false,

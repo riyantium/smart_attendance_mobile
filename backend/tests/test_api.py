@@ -37,7 +37,7 @@ def test_session_creation_and_closure(client):
     assert session["expires_at"] > session["opened_at"]
     closed = client.post(f"/sessions/{session['session_id']}/close", headers=auth(faculty))
     assert closed.status_code == 200
-    assert client.get(f"/sessions/{session['session_id']}/qr", headers=auth(faculty)).status_code == 404
+    assert client.get(f"/sessions/{session['session_id']}/qr", headers=auth(faculty)).status_code == 409
 
 
 def test_valid_qr_ble_attendance_and_duplicate_prevention(client):
@@ -66,12 +66,12 @@ def test_invalid_expired_and_mismatched_qr_tokens(client):
     token = qr(client, faculty, session["session_id"])
     bad_signature = token[:-1] + ("0" if token[-1] != "0" else "1")
     common = {"ble_id": session["ble_id"], "ble_challenge": "development-placeholder-1234"}
-    assert client.post("/attendance/verify", headers=auth(student), json={"qr_token": bad_signature, **common}).status_code == 401
+    assert client.post("/attendance/verify", headers=auth(student), json={"qr_token": bad_signature, **common}).status_code == 400
     expired = issue_payload(
         {"typ": "attendance_qr", "session_id": session["session_id"], "nonce": "wrong", "ble_id": session["ble_id"], "exp": int(time.time()) - 1},
         client.app.state.settings,
     )
-    assert client.post("/attendance/verify", headers=auth(student), json={"qr_token": expired, **common}).status_code == 401
+    assert client.post("/attendance/verify", headers=auth(student), json={"qr_token": expired, **common}).status_code == 400
     mismatch = {"qr_token": token, "ble_id": "wrong", "ble_challenge": common["ble_challenge"]}
     assert client.post("/attendance/verify", headers=auth(student), json=mismatch).status_code == 400
 
@@ -81,7 +81,7 @@ def test_session_expiry(client):
     settings.session_ttl_seconds = -1
     faculty = login(client, "faculty-1")
     session = start_session(client, faculty)
-    assert client.get(f"/sessions/{session['session_id']}/qr", headers=auth(faculty)).status_code == 404
+    assert client.get(f"/sessions/{session['session_id']}/qr", headers=auth(faculty)).status_code == 409
 
 
 def test_fallback_requires_student_submission_and_faculty_confirmation(client):

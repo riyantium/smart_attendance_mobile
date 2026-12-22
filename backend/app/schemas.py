@@ -128,6 +128,7 @@ def timestamp(value: datetime) -> int:
 def row_to_attendance(row: Any) -> dict[str, Any]:
     return {
         "student_id": row.student_id,
+        "student_name": getattr(row, "student_name", None),
         "method": row.method,
         "marked_at": timestamp(row.marked_at),
     }

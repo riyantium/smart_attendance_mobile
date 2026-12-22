@@ -70,7 +70,6 @@ class FacultyDashboardScreenState extends State<FacultyDashboardScreen> {
           ],
         );
       }
-      loadedData ??= data;
       if (snapshot.connectionState == ConnectionState.done &&
           snapshot.hasData) {
         loadedData = snapshot.data;
@@ -82,6 +81,11 @@ class FacultyDashboardScreenState extends State<FacultyDashboardScreen> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (snapshot.hasError)
+            const ListTile(
+              leading: Icon(Icons.cloud_off),
+              title: Text('Offline — showing last successful dashboard data'),
+            ),
           Text(
             'Welcome, ${dashboardData['faculty_name']}',
             style: Theme.of(context).textTheme.headlineSmall,

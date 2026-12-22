@@ -20,6 +20,7 @@ class StudentDashboardScreen extends StatefulWidget {
 
 class StudentDashboardScreenState extends State<StudentDashboardScreen> {
   late Future<Map<String, dynamic>> dashboard = widget.api.studentDashboard();
+  Map<String, dynamic>? loadedData;
   DateTime? lastRefresh;
 
   Future<void> refresh() async {
@@ -43,13 +44,14 @@ class StudentDashboardScreenState extends State<StudentDashboardScreen> {
   Widget build(BuildContext context) => FutureBuilder<Map<String, dynamic>>(
     future: dashboard,
     builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
+      final data = snapshot.data ?? loadedData;
+      if (snapshot.connectionState != ConnectionState.done && data == null) {
         return const Padding(
           padding: EdgeInsets.all(48),
           child: Center(child: CircularProgressIndicator()),
         );
       }
-      if (snapshot.hasError) {
+      if (snapshot.hasError && data == null) {
         return Column(
           children: [
             const ListTile(
@@ -66,17 +68,23 @@ class StudentDashboardScreenState extends State<StudentDashboardScreen> {
           ],
         );
       }
-      final data = snapshot.data!;
-      final records = (data['records'] as List<dynamic>? ?? const [])
+      if (snapshot.hasData) loadedData = snapshot.data;
+      final dashboardData = data!;
+      final records = (dashboardData['records'] as List<dynamic>? ?? const [])
           .take(5)
           .toList();
       final counts = Map<String, dynamic>.from(
-        data['subject_counts'] as Map? ?? const {},
+        dashboardData['subject_counts'] as Map? ?? const {},
       );
       return Column(
         children: [
+          if (snapshot.hasError)
+            const ListTile(
+              leading: Icon(Icons.cloud_off),
+              title: Text('Offline — showing last successful dashboard data'),
+            ),
           Text(
-            'Welcome, ${data['student_name']}',
+            'Welcome, ${dashboardData['student_name']}',
             style: Theme.of(context).textTheme.headlineSmall,
           ),
           const SizedBox(height: 4),
@@ -88,7 +96,7 @@ class StudentDashboardScreenState extends State<StudentDashboardScreen> {
           ),
           const SizedBox(height: 16),
           FilledButton.icon(
-            onPressed: widget.onViewAll,
+            onPressed: widget.onMarkAttendance,
             icon: const Icon(Icons.qr_code_scanner),
             label: const Text('Mark Attendance'),
           ),
@@ -98,14 +106,14 @@ class StudentDashboardScreenState extends State<StudentDashboardScreen> {
               Expanded(
                 child: _StatCard(
                   label: 'Sessions attended',
-                  value: '${data['total_sessions'] ?? 0}',
+                  value: '${dashboardData['total_sessions'] ?? 0}',
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: _StatCard(
                   label: 'This week',
-                  value: '${data['sessions_this_week'] ?? 0}',
+                  value: '${dashboardData['sessions_this_week'] ?? 0}',
                 ),
               ),
             ],
@@ -152,7 +160,7 @@ class StudentDashboardScreenState extends State<StudentDashboardScreen> {
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       TextButton(
-                        onPressed: widget.onMarkAttendance,
+                        onPressed: widget.onViewAll,
                         child: const Text('View All Attendance'),
                       ),
                     ],

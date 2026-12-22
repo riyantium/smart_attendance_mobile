@@ -212,16 +212,34 @@ def get_user(
     db: Session = Depends(db_dependency),
 ) -> User:
     if not authorization or not authorization.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="Bearer token required")
-    payload = decode_token(authorization.split(" ", 1)[1], request.app.state.settings)
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "AUTH_REQUIRED", "message": "Authentication required."},
+        )
+    try:
+        payload = decode_token(authorization.split(" ", 1)[1], request.app.state.settings)
+    except HTTPException as error:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "AUTH_INVALID", "message": "Authentication is invalid or expired."},
+        ) from error
     if payload.get("typ") not in {None, "access"}:
-        raise HTTPException(status_code=401, detail="Invalid access token")
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "AUTH_INVALID", "message": "Authentication is invalid or expired."},
+        )
     jti = payload.get("jti")
     if jti and db.get(RevokedAccessToken, jti):
-        raise HTTPException(status_code=401, detail="Session has been revoked")
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "AUTH_REVOKED", "message": "The authenticated session was revoked."},
+        )
     user = db.get(User, payload.get("sub"))
     if not user or not user.active or user.role != payload.get("role"):
-        raise HTTPException(status_code=401, detail="User is not active")
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "AUTH_INACTIVE", "message": "The account is inactive."},
+        )
     return user
 
 
@@ -247,8 +265,27 @@ def expire_if_needed(db: Session, session: AttendanceSession, actor: str) -> boo
 def open_session(db: Session, session_id: str, actor: str) -> AttendanceSession:
     session = db.get(AttendanceSession, session_id)
     if not session or expire_if_needed(db, session, actor) or session.closed_at is not None:
-        raise HTTPException(status_code=404, detail="Open session not found")
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "SESSION_CLOSED_OR_EXPIRED",
+                "message": "The attendance session is closed or expired.",
+            },
+        )
     return session
+
+
+def decode_attendance_qr(token: str, settings: Settings) -> dict:
+    try:
+        return decode_token(token, settings)
+    except HTTPException as error:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "QR_INVALID_OR_EXPIRED",
+                "message": "The attendance QR is invalid or expired.",
+            },
+        ) from error
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -475,16 +512,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @application.get("/sessions")
     def list_own_sessions(
+        search: str | None = None,
+        status: str | None = None,
+        from_ts: int | None = None,
+        to_ts: int | None = None,
+        sort: str = "newest",
+        limit: int = 100,
+        offset: int = 0,
         faculty: User = Depends(require_roles("faculty", "admin")),
         db: Session = Depends(db_dependency),
     ):
         # Read-only history: never reopen a session or expose its nonce/key.
+        if status not in {None, "active", "closed", "expired"}:
+            raise HTTPException(status_code=400, detail="Invalid session status filter")
+        if sort not in {"newest", "oldest"}:
+            raise HTTPException(status_code=400, detail="Invalid session sort")
+        limit = min(max(limit, 1), 100)
+        offset = max(offset, 0)
         rows = db.scalars(
             select(AttendanceSession)
             .where(AttendanceSession.faculty_id == faculty.id)
-            .order_by(AttendanceSession.opened_at.desc(), AttendanceSession.id)
+            .order_by(
+                AttendanceSession.opened_at.desc() if sort == "newest" else AttendanceSession.opened_at,
+                AttendanceSession.id,
+            )
         ).all()
         now = epoch(utc_now())
+        search_value = search.strip().lower() if search else None
+        filtered = []
+        for row in rows:
+            row_status = "closed" if row.closed_at else (
+                "expired" if epoch(row.expires_at) <= now else "active"
+            )
+            if status and row_status != status:
+                continue
+            if search_value and search_value not in row.subject.lower():
+                continue
+            opened = epoch(row.opened_at)
+            if from_ts is not None and opened < from_ts:
+                continue
+            if to_ts is not None and opened > to_ts:
+                continue
+            filtered.append((row, row_status))
+        rows = filtered[offset:offset + limit]
         return [
             {
                 "session_id": row.id,
@@ -492,11 +562,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "opened_at": epoch(row.opened_at),
                 "expires_at": epoch(row.expires_at),
                 "closed_at": epoch(row.closed_at) if row.closed_at else None,
-                "status": "closed" if row.closed_at else (
-                    "expired" if epoch(row.expires_at) <= now else "active"
-                ),
+                "status": row_status,
             }
-            for row in rows
+            for row, row_status in rows
         ]
 
     @application.get("/faculty/dashboard")
@@ -674,7 +742,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ):
         if settings.ble_verification_mode != "secure_gatt":
             raise HTTPException(status_code=409, detail="Secure GATT mode is not enabled")
-        qr = decode_token(request.qr_token, settings)
+        qr = decode_attendance_qr(request.qr_token, settings)
         if qr.get("typ") != "attendance_qr" or str(qr.get("session_id")) != session_id:
             raise HTTPException(status_code=400, detail="Invalid attendance QR token")
         session = open_session(db, session_id, student.id)
@@ -708,7 +776,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         student: User = Depends(require_roles("student")),
         db: Session = Depends(db_dependency),
     ):
-        qr = decode_token(request.qr_token, settings)
+        qr = decode_attendance_qr(request.qr_token, settings)
         if qr.get("typ") != "attendance_qr":
             raise HTTPException(status_code=400, detail="Invalid attendance QR token")
         session = open_session(db, str(qr.get("session_id")), student.id)
@@ -1036,15 +1104,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @application.get("/attendance/my")
     def my_attendance(
+        search: str | None = None,
+        method: str | None = None,
+        from_ts: int | None = None,
+        to_ts: int | None = None,
+        sort: str = "newest",
+        limit: int = 100,
+        offset: int = 0,
         student: User = Depends(require_roles("student")),
         db: Session = Depends(db_dependency),
     ):
+        if sort not in {"newest", "oldest"}:
+            raise HTTPException(status_code=400, detail="Invalid attendance sort")
+        limit = min(max(limit, 1), 100)
+        offset = max(offset, 0)
         rows = db.execute(
             select(AttendanceRecord, AttendanceSession)
             .join(AttendanceSession, AttendanceSession.id == AttendanceRecord.session_id)
             .where(AttendanceRecord.student_id == student.id)
-            .order_by(AttendanceRecord.marked_at.desc())
+            .order_by(
+                AttendanceRecord.marked_at.desc() if sort == "newest" else AttendanceRecord.marked_at,
+                AttendanceRecord.id,
+            )
         ).all()
+        search_value = search.strip().lower() if search else None
+        filtered = []
+        for record, session in rows:
+            if search_value and search_value not in session.subject.lower():
+                continue
+            if method and record.method != method:
+                continue
+            marked = timestamp(record.marked_at)
+            if from_ts is not None and marked < from_ts:
+                continue
+            if to_ts is not None and marked > to_ts:
+                continue
+            filtered.append((record, session))
+        rows = filtered[offset:offset + limit]
         return [
             {
                 "session_id": record.session_id,
@@ -1100,6 +1196,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "week_starts": "Monday 00:00 UTC",
         }
 
+    @application.get("/attendance/status/{session_id}")
+    def attendance_status(
+        session_id: str,
+        student: User = Depends(require_roles("student")),
+        db: Session = Depends(db_dependency),
+    ):
+        record = db.scalar(
+            select(AttendanceRecord).where(
+                AttendanceRecord.session_id == session_id,
+                AttendanceRecord.student_id == student.id,
+            )
+        )
+        return {
+            "present": record is not None,
+            "session_id": session_id,
+            "method": record.method if record else None,
+            "marked_at": timestamp(record.marked_at) if record else None,
+        }
+
     @application.get("/attendance/{session_id}")
     def list_attendance(
         session_id: str,
@@ -1109,8 +1224,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session = db.get(AttendanceSession, session_id)
         if not session or (faculty.role == "faculty" and session.faculty_id != faculty.id):
             raise HTTPException(status_code=404, detail="Session not found")
-        rows = db.scalars(select(AttendanceRecord).where(AttendanceRecord.session_id == session_id).order_by(AttendanceRecord.student_id)).all()
-        return [row_to_attendance(row) for row in rows]
+        rows = db.execute(
+            select(AttendanceRecord, User.name.label("student_name"))
+            .join(User, User.id == AttendanceRecord.student_id)
+            .where(AttendanceRecord.session_id == session_id)
+            .order_by(AttendanceRecord.student_id, AttendanceRecord.id)
+        ).all()
+        return [
+            {
+                **row_to_attendance(record),
+                "student_name": student_name,
+            }
+            for record, student_name in rows
+        ]
 
     return application
 

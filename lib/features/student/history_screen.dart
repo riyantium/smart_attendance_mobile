@@ -12,11 +12,23 @@ class StudentHistoryScreen extends StatefulWidget {
 
 class _StudentHistoryScreenState extends State<StudentHistoryScreen> {
   late Future<List<dynamic>> records = widget.api.myAttendance();
+  List<Map<String, dynamic>>? loadedRecords;
   String subjectFilter = '';
-  DateTime? dateFilter;
+  DateTime? dateFromFilter;
+  DateTime? dateToFilter;
+  String? methodFilter;
+  bool newestFirst = true;
+  DateTime? lastRefresh;
 
-  Future<void> refresh() async =>
-      setState(() => records = widget.api.myAttendance());
+  Future<void> refresh() async {
+    setState(() {
+      records = widget.api.myAttendance();
+    });
+    try {
+      await records;
+      if (mounted) setState(() => lastRefresh = DateTime.now());
+    } catch (_) {}
+  }
 
   String methodLabel(Object? method) => switch (method?.toString()) {
     'QR+BLE_GATT_ED25519' => 'Secure BLE',
@@ -31,28 +43,34 @@ class _StudentHistoryScreenState extends State<StudentHistoryScreen> {
         !subject.contains(subjectFilter.trim().toLowerCase())) {
       return false;
     }
-    if (dateFilter == null) {
-      return true;
-    }
     final seconds = (row['marked_at'] as num?)?.toInt();
-    if (seconds == null) return false;
+    if (seconds == null || (dateFromFilter == null && dateToFilter == null)) {
+      return dateFromFilter == null && dateToFilter == null;
+    }
     final date = DateTime.fromMillisecondsSinceEpoch(seconds * 1000).toLocal();
-    return date.year == dateFilter!.year &&
-        date.month == dateFilter!.month &&
-        date.day == dateFilter!.day;
+    final day = DateTime(date.year, date.month, date.day);
+    final from = dateFromFilter == null
+        ? null
+        : DateTime(dateFromFilter!.year, dateFromFilter!.month, dateFromFilter!.day);
+    final to = dateToFilter == null
+        ? null
+        : DateTime(dateToFilter!.year, dateToFilter!.month, dateToFilter!.day)
+              .add(const Duration(days: 1));
+    return (from == null || !day.isBefore(from)) && (to == null || day.isBefore(to));
   }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<List<dynamic>>(
     future: records,
     builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
+      final data = snapshot.data ?? loadedRecords;
+      if (snapshot.connectionState != ConnectionState.done && data == null) {
         return const Padding(
           padding: EdgeInsets.all(32),
           child: Center(child: CircularProgressIndicator()),
         );
       }
-      if (snapshot.hasError) {
+      if (snapshot.hasError && data == null) {
         return Column(
           children: [
             const Text('Unable to load attendance history.'),
@@ -64,14 +82,30 @@ class _StudentHistoryScreenState extends State<StudentHistoryScreen> {
           ],
         );
       }
-      final rows = (snapshot.data ?? const [])
-          .whereType<Map>()
+      if (snapshot.hasData) {
+        loadedRecords = snapshot.data!
+            .whereType<Map>()
+            .map((row) => Map<String, dynamic>.from(row))
+            .toList();
+      }
+      final rows = (data ?? const [])
           .map((row) => Map<String, dynamic>.from(row))
           .where(matches)
-          .toList();
+          .where((row) => methodFilter == null || row['method'] == methodFilter)
+          .toList()
+        ..sort((a, b) {
+          final left = (a['marked_at'] as num?)?.toInt() ?? 0;
+          final right = (b['marked_at'] as num?)?.toInt() ?? 0;
+          return newestFirst ? right.compareTo(left) : left.compareTo(right);
+        });
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (snapshot.hasError)
+            const ListTile(
+              leading: Icon(Icons.cloud_off),
+              title: Text('Offline — showing last successful history'),
+            ),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -95,6 +129,36 @@ class _StudentHistoryScreenState extends State<StudentHistoryScreen> {
           ),
           Wrap(
             spacing: 8,
+            children: [
+              DropdownButton<String>(
+                hint: const Text('Verification method'),
+                value: methodFilter,
+                items: const [
+                  DropdownMenuItem(value: 'QR+BLE_GATT_ED25519', child: Text('Secure BLE')),
+                  DropdownMenuItem(value: 'QR+BLE_DISCOVERY_PROTOTYPE', child: Text('BLE Prototype')),
+                  DropdownMenuItem(value: 'FACULTY_CODE', child: Text('Faculty Approved')),
+                ],
+                onChanged: (value) => setState(() => methodFilter = value),
+              ),
+              TextButton.icon(
+                onPressed: () => setState(() => newestFirst = !newestFirst),
+                icon: const Icon(Icons.sort),
+                label: Text(newestFirst ? 'Newest first' : 'Oldest first'),
+              ),
+              TextButton(
+                onPressed: () => setState(() {
+                  subjectFilter = '';
+                  dateFromFilter = null;
+                  dateToFilter = null;
+                  methodFilter = null;
+                  newestFirst = true;
+                }),
+                child: const Text('Clear all filters'),
+              ),
+            ],
+          ),
+          Wrap(
+            spacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               OutlinedButton.icon(
@@ -103,24 +167,38 @@ class _StudentHistoryScreenState extends State<StudentHistoryScreen> {
                     context: context,
                     firstDate: DateTime(2020),
                     lastDate: DateTime.now(),
-                    initialDate: dateFilter ?? DateTime.now(),
+                    initialDate: dateFromFilter ?? DateTime.now(),
                   );
                   if (picked != null && mounted) {
-                    setState(() => dateFilter = picked);
+                    setState(() => dateFromFilter = picked);
                   }
                 },
                 icon: const Icon(Icons.event),
                 label: Text(
-                  dateFilter == null
-                      ? 'Filter by date'
-                      : '${dateFilter!.year}-${dateFilter!.month}-${dateFilter!.day}',
+                  dateFromFilter == null
+                      ? 'From date'
+                      : '${dateFromFilter!.year}-${dateFromFilter!.month}-${dateFromFilter!.day}',
                 ),
               ),
-              if (dateFilter != null)
-                TextButton(
-                  onPressed: () => setState(() => dateFilter = null),
-                  child: const Text('Clear date'),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final picked = await showDatePicker(
+                    context: context,
+                    firstDate: DateTime(2020),
+                    lastDate: DateTime.now(),
+                    initialDate: dateToFilter ?? dateFromFilter ?? DateTime.now(),
+                  );
+                  if (picked != null && mounted) {
+                    setState(() => dateToFilter = picked);
+                  }
+                },
+                icon: const Icon(Icons.event_available),
+                label: Text(
+                  dateToFilter == null
+                      ? 'To date'
+                      : '${dateToFilter!.year}-${dateToFilter!.month}-${dateToFilter!.day}',
                 ),
+              ),
             ],
           ),
           if (rows.isEmpty)
@@ -128,6 +206,7 @@ class _StudentHistoryScreenState extends State<StudentHistoryScreen> {
               padding: EdgeInsets.all(16),
               child: Text('No attendance records match the selected filters.'),
             ),
+          Text('${rows.length} matching record${rows.length == 1 ? '' : 's'}'),
           ...rows.map(
             (row) => Card(
               child: ListTile(
@@ -139,6 +218,8 @@ class _StudentHistoryScreenState extends State<StudentHistoryScreen> {
               ),
             ),
           ),
+          if (lastRefresh != null)
+            Text('Last refreshed ${_date(lastRefresh!.millisecondsSinceEpoch ~/ 1000)}'),
         ],
       );
     },

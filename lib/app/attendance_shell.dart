@@ -519,18 +519,28 @@ class _AttendanceHomeState extends State<AttendanceHome>
       return;
     }
     try {
+      final qrBody = jsonDecode(
+        utf8.decode(
+          base64Url.decode(base64Url.normalize(qrToken.text.split('.').first)),
+        ),
+      ) as Map<String, dynamic>;
+      final qrSessionId = qrBody['session_id'] as String?;
+      if (qrSessionId == null || qrSessionId.isEmpty) {
+        setStatus('Attendance rejected: QR has no session identifier.');
+        return;
+      }
+      final existing = await client.attendanceStatus(qrSessionId);
+      if (existing['present'] == true) {
+        _clearVerificationState();
+        setStatus('Attendance is already recorded for this session.');
+        unawaited(studentDashboardKey.currentState?.refresh());
+        return;
+      }
       String? challengeId;
       String? signature;
       if (verificationMode == 'secure_gatt') {
-        final qrBody = jsonDecode(
-          utf8.decode(
-            base64Url.decode(
-              base64Url.normalize(qrToken.text.split('.').first),
-            ),
-          ),
-        ) as Map<String, dynamic>;
         final challenge = await client.issueProximityChallenge(
-          sessionId: qrBody['session_id'] as String,
+          sessionId: qrSessionId,
           qrToken: qrToken.text.trim(),
         );
         SecureGatt.decodeChallenge(challenge['challenge'] as String);
@@ -549,9 +559,18 @@ class _AttendanceHomeState extends State<AttendanceHome>
       setStatus(
         'Attendance result: ${result['status']} via ${result['method']}.',
       );
+      _clearVerificationState();
+      unawaited(studentDashboardKey.currentState?.refresh());
     } catch (e) {
       setStatus('Attendance rejected: $e');
     }
+  }
+
+  void _clearVerificationState() {
+    qrToken.clear();
+    bleId.clear();
+    detectedBleId = null;
+    if (mounted) setState(() {});
   }
 
   Future<void> openQrScanner() async {

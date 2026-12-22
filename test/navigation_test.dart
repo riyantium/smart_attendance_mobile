@@ -193,6 +193,16 @@ void main() {
           find.text(role == 'student' ? 'User Management' : 'Mark Attendance'),
           findsNothing,
         );
+        if (role == 'student') {
+          await tester.tap(find.text('Mark Attendance'));
+          await tester.pumpAndSettle();
+          expect(find.text('Student verification'), findsOneWidget);
+          await tester.tap(find.text('Home'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Attendance History'));
+          await tester.pumpAndSettle();
+          expect(find.text('Attendance history'), findsOneWidget);
+        }
       }
       await tester.tap(find.text('Profile'));
       await tester.pumpAndSettle();

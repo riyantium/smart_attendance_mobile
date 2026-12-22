@@ -104,12 +104,13 @@ class _AttendanceHomeState extends State<AttendanceHome>
         )
         ..onSessionExpired = () {
           unawaited(_clearLocalSession());
-          if (mounted)
+          if (mounted) {
             setState(() {
               user = null;
               selectedPage = 0;
               status = 'Your session expired. Sign in again.';
             });
+          }
         });
 
   Future<void> login(String identifier, String secret) async {
@@ -180,8 +181,9 @@ class _AttendanceHomeState extends State<AttendanceHome>
       final saved = kReleaseMode
           ? configuredBackendUrl
           : await BackendConfig.load();
-      if (saved != null && saved.isNotEmpty)
+      if (saved != null && saved.isNotEmpty) {
         baseUrl.text = BackendConfig.normalize(saved, production: kReleaseMode);
+      }
       await restoreSession();
     } catch (error) {
       setStatus('Configuration could not be loaded: $error');

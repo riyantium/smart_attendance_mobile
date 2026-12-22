@@ -53,7 +53,7 @@ void main() {
     'restart restores tokens only for their backend; logout persists',
     () async {
       final transport = MockClient((request) async {
-        if (request.url.path == '/auth/login')
+        if (request.url.path == '/auth/login') {
           return http.Response(
             jsonEncode({
               'access_token': 'access',
@@ -62,6 +62,7 @@ void main() {
             }),
             200,
           );
+        }
         if (request.url.path == '/auth/me') {
           expect(request.headers['Authorization'], 'Bearer access');
           return http.Response('{"role":"student"}', 200);

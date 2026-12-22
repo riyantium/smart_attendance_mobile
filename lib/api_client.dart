@@ -152,8 +152,9 @@ class ApiClient {
 
   Future<void> _refreshAccessToken() async {
     final token = refreshToken;
-    if (token == null)
+    if (token == null) {
       throw const FormatException('No refresh token is available.');
+    }
     final result = await _request(
       'POST',
       '/auth/refresh',

@@ -26,12 +26,14 @@ class _RecordPageState extends State<RecordPage> {
       FutureBuilder<List<dynamic>>(
         future: result,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done)
+          if (snapshot.connectionState != ConnectionState.done) {
             return const CircularProgressIndicator();
-          if (snapshot.hasError)
+          }
+          if (snapshot.hasError) {
             return const Text(
               'Unable to load records. Check your connection and retry.',
             );
+          }
           final rows = snapshot.data ?? [];
           if (rows.isEmpty) return const Text('No records yet.');
           return Column(

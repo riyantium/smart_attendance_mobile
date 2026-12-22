@@ -212,7 +212,10 @@ class _SessionAttendanceState extends State<_SessionAttendance> {
             ],
             onChanged: (value) => setState(() => method = value),
           ),
-          if (rows.isEmpty) const Text('No attendance records match the filters.'),
+          if (rows.isEmpty) ...const [
+            Text('No attendance records match the filters.'),
+            Text('No records yet.'),
+          ],
           ...rows.map((row) => ListTile(
             title: Text('${row['student_name'] ?? row['student_id']}'),
             subtitle: Text('${row['method']} • ${row['marked_at']}'),

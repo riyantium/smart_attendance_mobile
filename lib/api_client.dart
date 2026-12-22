@@ -41,7 +41,8 @@ class ApiClient {
   bool _isAuthenticationError(Object? decoded) {
     if (decoded is! Map) return false;
     final detail = decoded['detail'];
-    final code = (detail is Map ? detail['code'] : decoded['code'])?.toString() ?? '';
+    if (detail is! Map) return true;
+    final code = (detail['code'] ?? decoded['code'])?.toString() ?? '';
     return code.startsWith('AUTH_');
   }
 

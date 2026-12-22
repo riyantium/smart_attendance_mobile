@@ -158,13 +158,13 @@ void main() {
           expect(ble.secureGattReady, isTrue);
           expect(ble.stops, 0);
         }
-        await tester.tap(find.byType(DropdownButton<String>));
+        await tester.tap(find.byType(DropdownButton<String>).last);
         await tester.pumpAndSettle();
         await tester.tap(find.textContaining('Historical subject').last);
         await tester.pumpAndSettle();
         expect(find.text('Historical student'), findsOneWidget);
         expect(requests, contains('/attendance/old'));
-        await tester.tap(find.byType(DropdownButton<String>));
+        await tester.tap(find.byType(DropdownButton<String>).last);
         await tester.pumpAndSettle();
         await tester.tap(find.textContaining('Live subject').last);
         await tester.pumpAndSettle();
@@ -194,7 +194,7 @@ void main() {
           findsNothing,
         );
         if (role == 'student') {
-          await tester.tap(find.text('Mark Attendance'));
+          await tester.tap(find.text('Mark Attendance').first);
           await tester.pumpAndSettle();
           expect(find.text('Student verification'), findsOneWidget);
           await tester.tap(find.text('Home'));

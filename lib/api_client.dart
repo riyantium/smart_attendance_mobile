@@ -33,6 +33,8 @@ class ApiClient {
   String get _credentialKey =>
       'smart_attendance.auth.${BackendConfig.normalize(baseUrl)}';
   Future<void>? _refreshing;
+  Future<Map<String, dynamic>>? _studentDashboardCache;
+  Future<Map<String, dynamic>>? _facultyDashboardCache;
   void Function()? onSessionExpired;
 
   Map<String, String> get _headers => {
@@ -128,6 +130,12 @@ class ApiClient {
     accessToken = null;
     refreshToken = null;
     await _storage.delete(key: _credentialKey);
+    invalidateDashboardCache();
+  }
+
+  void invalidateDashboardCache() {
+    _studentDashboardCache = null;
+    _facultyDashboardCache = null;
   }
 
   Future<Map<String, dynamic>> login(String identifier, String password) async {
@@ -223,18 +231,22 @@ class ApiClient {
     required String bleId,
     String? challengeId,
     String? bleSignature,
-  }) => _request(
-    'POST',
-    '/attendance/verify',
-    body: {
-      'qr_token': qrToken,
-      'ble_id': bleId,
-      'ble_challenge': '${DateTime.now().microsecondsSinceEpoch}-${_nonce()}',
-      ...?challengeId == null ? null : {'challenge_id': challengeId},
-      ...?bleSignature == null ? null : {'ble_signature': bleSignature},
-      ...?challengeId == null ? null : {'protocol_version': 1},
-    },
-  );
+  }) async {
+    final result = await _request(
+      'POST',
+      '/attendance/verify',
+      body: {
+        'qr_token': qrToken,
+        'ble_id': bleId,
+        'ble_challenge': '${DateTime.now().microsecondsSinceEpoch}-${_nonce()}',
+        ...?challengeId == null ? null : {'challenge_id': challengeId},
+        ...?bleSignature == null ? null : {'ble_signature': bleSignature},
+        ...?challengeId == null ? null : {'protocol_version': 1},
+      },
+    );
+    invalidateDashboardCache();
+    return result;
+  }
 
   Future<bool> health() async {
     final uri = Uri.parse('${baseUrl.replaceFirst(RegExp(r'/$'), '')}/health');
@@ -267,8 +279,11 @@ class ApiClient {
   Future<Map<String, dynamic>> submitFallbackCode(String code) =>
       _request('POST', '/faculty-codes/submit', body: {'code': code});
 
-  Future<Map<String, dynamic>> confirmFallback(String codeId) =>
-      _request('POST', '/faculty-codes/$codeId/confirm');
+  Future<Map<String, dynamic>> confirmFallback(String codeId) async {
+    final result = await _request('POST', '/faculty-codes/$codeId/confirm');
+    invalidateDashboardCache();
+    return result;
+  }
 
   Future<Map<String, dynamic>> rejectFallback(
     String codeId, {
@@ -285,8 +300,11 @@ class ApiClient {
       (await _requestAny('GET', '/faculty-codes/pending?session_id=$sessionId'))
           as List<dynamic>;
 
-  Future<Map<String, dynamic>> closeSession(String sessionId) =>
-      _request('POST', '/sessions/$sessionId/close');
+  Future<Map<String, dynamic>> closeSession(String sessionId) async {
+    final result = await _request('POST', '/sessions/$sessionId/close');
+    invalidateDashboardCache();
+    return result;
+  }
 
   Future<List<dynamic>> attendance(String sessionId) async =>
       (await _requestAny('GET', '/attendance/$sessionId')) as List<dynamic>;
@@ -297,8 +315,42 @@ class ApiClient {
   Future<List<dynamic>> myAttendance() async =>
       (await _requestAny('GET', '/attendance/my')) as List<dynamic>;
 
-  Future<Map<String, dynamic>> studentDashboard() =>
-      _request('GET', '/attendance/dashboard');
+  Future<Map<String, dynamic>> studentDashboard({
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh && _studentDashboardCache != null) {
+      return _studentDashboardCache!;
+    }
+    final future = _request('GET', '/attendance/dashboard');
+    _studentDashboardCache = future;
+    try {
+      return await future;
+    } catch (_) {
+      if (identical(_studentDashboardCache, future)) {
+        _studentDashboardCache = null;
+      }
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> facultyDashboard({
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh && _facultyDashboardCache != null) {
+      return _facultyDashboardCache!;
+    }
+    final future = _request('GET', '/faculty/dashboard');
+    _facultyDashboardCache = future;
+    try {
+      return await future;
+    } catch (_) {
+      if (identical(_facultyDashboardCache, future)) {
+        _facultyDashboardCache = null;
+      }
+      rethrow;
+    }
+  }
+
   Future<List<dynamic>> users() async =>
       (await _requestAny('GET', '/admin/users')) as List<dynamic>;
 

@@ -98,6 +98,20 @@ void main() {
             'timezone': 'UTC',
             'week_starts': 'Monday 00:00 UTC',
           },
+          '/faculty/dashboard' => {
+            'faculty_name': 'Test User',
+            'total_sessions': 0,
+            'sessions_today': 0,
+            'active_sessions': 0,
+            'closed_sessions': 0,
+            'expired_sessions': 0,
+            'attendance_records': 0,
+            'unique_students': 0,
+            'pending_fallbacks': 0,
+            'timezone': 'UTC',
+            'day_starts': '00:00 UTC',
+            'recent_sessions': <Object>[],
+          },
           '/admin/users' => [],
           _ => <String, dynamic>{},
         };
@@ -123,7 +137,7 @@ void main() {
       expect(requests.take(2), ['/auth/me', '/health']);
       expect(
         find.text(
-          role == 'student'
+          role == 'student' || role == 'faculty'
               ? 'Welcome, Test User'
               : 'Welcome, Test User. Choose a destination to continue.',
         ),

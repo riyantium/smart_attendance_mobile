@@ -11,6 +11,8 @@ class FacultySessionScreen extends StatelessWidget {
     required this.sessionBusy,
     required this.session,
     required this.pendingFallbacks,
+    required this.attendanceCount,
+    required this.secureGattReady,
     required this.subject,
     required this.qrToken,
     required this.bleId,
@@ -27,6 +29,8 @@ class FacultySessionScreen extends StatelessWidget {
   final bool sessionBusy;
   final Map<String, dynamic>? session;
   final List<Map<String, dynamic>> pendingFallbacks;
+  final int attendanceCount;
+  final bool secureGattReady;
   final TextEditingController subject;
   final TextEditingController qrToken;
   final TextEditingController bleId;
@@ -93,8 +97,17 @@ class FacultySessionScreen extends StatelessWidget {
               ),
             ),
           if (session != null)
-            SelectableText(
-              'BLE service: ${bleId.text}\nAdvertising: $advertising',
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectableText(
+                  'Session status: active\nAttendance recorded: $attendanceCount\nBLE service: ${bleId.text}\nAdvertising: $advertising\nSecure GATT ready: $secureGattReady',
+                ),
+                if (session!['expires_at'] != null)
+                  Text(
+                    'Expires: ${DateTime.fromMillisecondsSinceEpoch(((session!['expires_at'] as num).toInt()) * 1000).toLocal()}',
+                  ),
+              ],
             ),
           if (isFaculty && session != null) ...[
             const SizedBox(height: 8),

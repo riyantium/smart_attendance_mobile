@@ -23,6 +23,7 @@ import '../features/student/history_screen.dart';
 import '../features/student/qr_scanner_page.dart';
 import '../features/faculty/session_screen.dart';
 import '../features/faculty/records_screen.dart';
+import '../features/faculty/dashboard_screen.dart';
 import '../features/admin/users_screen.dart';
 
 class AttendanceHome extends StatefulWidget {
@@ -70,6 +71,11 @@ class _AttendanceHomeState extends State<AttendanceHome>
   bool initializing = true;
   int selectedPage = 0;
   final studentDashboardKey = GlobalKey<StudentDashboardScreenState>();
+  final facultyDashboardKey = GlobalKey<FacultyDashboardScreenState>();
+  Timer? facultyPollTimer;
+  bool facultyPollBusy = false;
+  int facultyPollGeneration = 0;
+  int liveAttendanceCount = 0;
   List<String> get destinations => roleDestinations[user?['role']] ?? const [];
   String get page => destinations.isEmpty
       ? ''
@@ -81,6 +87,61 @@ class _AttendanceHomeState extends State<AttendanceHome>
   Future<void> refreshCurrentPage() async {
     if (isStudent && page == 'Home') {
       await studentDashboardKey.currentState?.refresh();
+    }
+    if (isFaculty && page == 'Home') {
+      await facultyDashboardKey.currentState?.refresh();
+    }
+  }
+
+  void _stopFacultyPolling() {
+    facultyPollGeneration++;
+    facultyPollTimer?.cancel();
+    facultyPollTimer = null;
+    facultyPollBusy = false;
+  }
+
+  void _syncFacultyPolling() {
+    if (!isFaculty || page != 'Attendance Sessions' || session == null) {
+      _stopFacultyPolling();
+      return;
+    }
+    if (facultyPollTimer != null) return;
+    final generation = facultyPollGeneration;
+    unawaited(_pollFacultySession(generation));
+    facultyPollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      unawaited(_pollFacultySession(generation));
+    });
+  }
+
+  Future<void> _pollFacultySession(int generation) async {
+    if (facultyPollBusy ||
+        generation != facultyPollGeneration ||
+        session == null) {
+      return;
+    }
+    facultyPollBusy = true;
+    final sessionId = session!['session_id'] as String;
+    try {
+      final results = await Future.wait<dynamic>([
+        client.attendance(sessionId),
+        client.pendingFallbacks(sessionId),
+      ]);
+      if (!mounted ||
+          generation != facultyPollGeneration ||
+          session?['session_id'] != sessionId) {
+        return;
+      }
+      setState(() {
+        liveAttendanceCount = (results[0] as List<dynamic>).length;
+        pendingFallbacks = (results[1] as List<dynamic>)
+            .whereType<Map>()
+            .map((row) => Map<String, dynamic>.from(row))
+            .toList();
+      });
+    } catch (_) {
+      // A transient polling error must not stop advertising or disrupt attendance.
+    } finally {
+      facultyPollBusy = false;
     }
   }
 
@@ -281,6 +342,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
         setStatus('Session started, but BLE advertising failed: $e');
       }
       setState(() {});
+      _syncFacultyPolling();
     } catch (e) {
       setStatus('Could not start session: $e');
     } finally {
@@ -293,6 +355,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
     if (current == null || !isFaculty) return;
     try {
       await client.closeSession(current['session_id'] as String);
+      _stopFacultyPolling();
       await _clearLocalSession();
       setStatus(
         'Session closed. BLE advertising and secure GATT readiness stopped.',
@@ -312,6 +375,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
     if (!mounted) return;
     setState(() {
       session = null;
+      liveAttendanceCount = 0;
       qrToken.clear();
       bleId.clear();
       advertising = false;
@@ -534,12 +598,16 @@ class _AttendanceHomeState extends State<AttendanceHome>
       if (state == AppLifecycleState.detached) {
         unawaited(ble.stopAdvertising().catchError((_) {}));
       }
+      _stopFacultyPolling();
+    } else if (state == AppLifecycleState.resumed) {
+      _syncFacultyPolling();
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _stopFacultyPolling();
     ble.onAdvertisingStateChanged = null;
     unawaited(ble.dispose());
     baseUrl.dispose();
@@ -569,8 +637,16 @@ class _AttendanceHomeState extends State<AttendanceHome>
         ? null
         : NavigationBar(
             selectedIndex: selectedPage,
-            onDestinationSelected: (index) =>
-                setState(() => selectedPage = index),
+            onDestinationSelected: (index) {
+              setState(() => selectedPage = index);
+              _syncFacultyPolling();
+              if (index < destinations.length && destinations[index] == 'Home') {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!mounted) return;
+                  unawaited(refreshCurrentPage());
+                });
+              }
+            },
             destinations: destinations
                 .map(
                   (label) => NavigationDestination(
@@ -648,7 +724,34 @@ class _AttendanceHomeState extends State<AttendanceHome>
                         ),
                       ),
                     ),
-                  if (!isStudent && page == 'Home')
+                  if (isFaculty && page == 'Home')
+                    FacultyDashboardScreen(
+                      key: facultyDashboardKey,
+                      api: client,
+                      localSession: session,
+                      onStartSession: () {
+                        setState(
+                          () => selectedPage = destinations.indexOf(
+                            'Attendance Sessions',
+                          ),
+                        );
+                        _syncFacultyPolling();
+                      },
+                      onResumeSession: () {
+                        setState(
+                          () => selectedPage = destinations.indexOf(
+                            'Attendance Sessions',
+                          ),
+                        );
+                        _syncFacultyPolling();
+                      },
+                      onViewAllSessions: () => setState(
+                        () => selectedPage = destinations.indexOf(
+                          'Attendance Records',
+                        ),
+                      ),
+                    ),
+                  if (user?['role'] == 'admin' && page == 'Home')
                     Card(
                       child: Padding(
                         padding: const EdgeInsets.all(16),
@@ -665,6 +768,8 @@ class _AttendanceHomeState extends State<AttendanceHome>
                       sessionBusy: sessionBusy,
                       session: session,
                       pendingFallbacks: pendingFallbacks,
+                      attendanceCount: liveAttendanceCount,
+                      secureGattReady: ble.secureGattReady,
                       subject: subject,
                       qrToken: qrToken,
                       bleId: bleId,

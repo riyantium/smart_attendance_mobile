@@ -499,6 +499,87 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for row in rows
         ]
 
+    @application.get("/faculty/dashboard")
+    def faculty_dashboard(
+        faculty: User = Depends(require_roles("faculty")),
+        db: Session = Depends(db_dependency),
+    ):
+        """Return aggregate faculty data scoped to the authenticated owner.
+
+        All calendar boundaries use UTC. Recent sessions are deliberately
+        limited and contain no BLE identifiers, QR tokens or key material.
+        """
+        now = utc_now()
+        today_start = datetime(now.year, now.month, now.day)
+        owned = AttendanceSession.faculty_id == faculty.id
+        session_rows = db.scalars(
+            select(AttendanceSession).where(owned)
+        ).all()
+        status_counts = {"active": 0, "closed": 0, "expired": 0}
+        for row in session_rows:
+            state = "closed" if row.closed_at else (
+                "expired" if row.expires_at <= now else "active"
+            )
+            status_counts[state] += 1
+
+        attendance_total, unique_students = db.execute(
+            select(
+                func.count(AttendanceRecord.id),
+                func.count(func.distinct(AttendanceRecord.student_id)),
+            )
+            .join(AttendanceSession, AttendanceSession.id == AttendanceRecord.session_id)
+            .where(owned)
+        ).one()
+        today_count = sum(
+            1 for row in session_rows if row.opened_at >= today_start
+        )
+        pending_count = db.scalar(
+            select(func.count(FallbackCode.id))
+            .join(AttendanceSession, AttendanceSession.id == FallbackCode.session_id)
+            .where(
+                FallbackCode.faculty_id == faculty.id,
+                FallbackCode.status == "PENDING_INSPECTION",
+                FallbackCode.expires_at > now,
+                AttendanceSession.closed_at.is_(None),
+                AttendanceSession.expires_at > now,
+            )
+        ) or 0
+        recent = db.execute(
+            select(AttendanceSession, func.count(AttendanceRecord.id))
+            .outerjoin(AttendanceRecord, AttendanceRecord.session_id == AttendanceSession.id)
+            .where(owned)
+            .group_by(AttendanceSession.id)
+            .order_by(AttendanceSession.opened_at.desc(), AttendanceSession.id)
+            .limit(10)
+        ).all()
+        return {
+            "faculty_name": faculty.name,
+            "total_sessions": len(session_rows),
+            "sessions_today": today_count,
+            "active_sessions": status_counts["active"],
+            "closed_sessions": status_counts["closed"],
+            "expired_sessions": status_counts["expired"],
+            "attendance_records": int(attendance_total or 0),
+            "unique_students": int(unique_students or 0),
+            "pending_fallbacks": int(pending_count),
+            "timezone": "UTC",
+            "day_starts": "00:00 UTC",
+            "recent_sessions": [
+                {
+                    "session_id": row.id,
+                    "subject": row.subject,
+                    "opened_at": epoch(row.opened_at),
+                    "expires_at": epoch(row.expires_at),
+                    "closed_at": epoch(row.closed_at) if row.closed_at else None,
+                    "attendance_count": int(count),
+                    "status": "closed" if row.closed_at else (
+                        "expired" if row.expires_at <= now else "active"
+                    ),
+                }
+                for row, count in recent
+            ],
+        }
+
     @application.post("/sessions/start", response_model=SessionResponse)
     def start_session(
         request: StartSessionRequest,

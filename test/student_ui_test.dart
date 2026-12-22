@@ -119,6 +119,8 @@ void main() {
               advertising: true,
               fallbackBusy: false,
               sessionBusy: false,
+              attendanceCount: 0,
+              secureGattReady: true,
               session: {'session_id': 'session-1'},
               pendingFallbacks: const [],
               subject: TextEditingController(text: 'Mathematics'),

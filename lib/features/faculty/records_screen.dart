@@ -128,6 +128,7 @@ class _FacultyRecordsScreenState extends State<FacultyRecordsScreen> {
               if (rows.isEmpty) const Text('No attendance sessions match the filters.'),
               Text('${rows.length} matching session${rows.length == 1 ? '' : 's'}'),
               DropdownButton<String>(
+                key: const ValueKey('faculty-session-selector'),
                 isExpanded: true,
                 value: rows.any((row) => row['session_id'] == selected)
                     ? selected

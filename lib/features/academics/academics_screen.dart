@@ -249,7 +249,22 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
         for (final s in (data['subjects'] as List)) ListTile(title: Text('${s['subject']}'), subtitle: Text("${s['classification']} · ${s['present']}/${s['total']}")),
         if (data['overview'] is Map && (data['overview'] as Map).isNotEmpty)
           Text('Active entities: ${data['overview']}'),
-        Text('Planning: ${data['planning']}'),
+        if (widget.role == 'student') ...[
+          Text(data['total'] == 0 ? 'Planning needs at least one finalized eligible lecture.' :
+            data['planning']['consecutive_present_needed'] == null ? 'The configured target is unreachable in a finite number of lectures.' :
+            'Attend ${data['planning']['consecutive_present_needed']} consecutive future eligible lectures to reach the configured threshold.'),
+          if (data['total'] != 0) Text('Future misses allowed: ${data['planning']['future_misses_allowed']}. Assumes all future lectures are eligible.'),
+        ],
+        for (final period in ['weekly', 'monthly']) ...[
+          Text('$period trends', style: Theme.of(context).textTheme.titleMedium),
+          for (final p in (data[period] as List? ?? const []).reversed.take(12))
+            Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Row(children: [
+              Text('${p['period']}  '),
+              Expanded(child: LinearProgressIndicator(value: (p['total'] as num) == 0 ? 0 :
+                (p['present'] as num) / (p['total'] as num))),
+              Text("  ${p['present']}/${p['total']}"),
+            ])),
+        ],
       ],
       if (!loading && data is List) ...[
         if ((data as List).isEmpty) const Text('No academic entries yet.'),
@@ -263,7 +278,7 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                   if (action == 'start') { startLecture(item as Map); }
                   else { lectureAction(item['id'] as String, action); }
                 }, itemBuilder: (_) => [
-                  const PopupMenuItem(value: 'start', child: Text('Start')),
+                  if (widget.role == 'faculty') const PopupMenuItem(value: 'start', child: Text('Start')),
                   const PopupMenuItem(value: 'cancel', child: Text('Cancel lecture')),
                   const PopupMenuItem(value: 'reschedule', child: Text('Reschedule')),
                 ])

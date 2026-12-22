@@ -26,6 +26,7 @@ import '../features/faculty/records_screen.dart';
 import '../features/faculty/dashboard_screen.dart';
 import '../features/admin/users_screen.dart';
 import '../features/academics/academics_screen.dart';
+import '../features/academics/academic_home_summary.dart';
 
 class AttendanceHome extends StatefulWidget {
   const AttendanceHome({super.key, this.bleService, this.apiFactory});
@@ -824,7 +825,13 @@ class _AttendanceHomeState extends State<AttendanceHome>
                         }
                       },
                     ),
-                  if (isStudent && page == 'Home')
+                    if (page == 'Home')
+                      AcademicHomeSummary(
+                        api: client,
+                        role: user!['role'] as String,
+                        onOpen: () => setState(() => selectedPage = destinations.indexOf('Academics')),
+                      ),
+                    if (isStudent && page == 'Home')
                     StudentDashboardScreen(
                       key: studentDashboardKey,
                       api: client,

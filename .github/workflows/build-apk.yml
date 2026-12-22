@@ -2,6 +2,11 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      backend_url:
+        description: Verified HTTPS backend URL
+        required: true
+        type: string
   push:
     branches: ['**']
   pull_request:
@@ -13,6 +18,18 @@ permissions:
 jobs:
   build-apk:
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: attendance
+          POSTGRES_PASSWORD: disposable-ci-only
+          POSTGRES_DB: attendance_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U attendance -d attendance_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -36,6 +53,8 @@ jobs:
         working-directory: backend
 
       - name: Test backend
+        env:
+          TEST_POSTGRES_URL: postgresql://attendance:disposable-ci-only@localhost:5432/attendance_test
         run: python -m pytest -q
         working-directory: backend
 
@@ -60,10 +79,24 @@ jobs:
       - name: Test
         run: flutter test --reporter expanded
 
+      - name: Verify cloud backend
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          BACKEND_URL: ${{ inputs.backend_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BACKEND_URL" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ ]]
+          curl --fail --silent --show-error --max-time 90 "${BACKEND_URL%/}/health" | python -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["ready"] and d["environment"]=="production" and d["ble_verification_mode"]=="secure_gatt"'
+
       - name: Build debug APK
-        run: flutter build apk --debug --build-name=ble-v2-${{ github.run_number }} --build-number=${{ github.run_number }}
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          BACKEND_URL: ${{ inputs.backend_url }}
+        run: flutter build apk --debug "--dart-define=BACKEND_URL=$BACKEND_URL" --build-name=ble-v2-${{ github.run_number }} --build-number=${{ github.run_number }}
 
       - name: Verify APK integrity and signature
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
@@ -75,6 +108,7 @@ jobs:
           sha256sum "${apk}" | tee "${apk}.sha256"
 
       - name: Generate source SBOM
+        if: github.event_name == 'workflow_dispatch'
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
         with:
           path: .
@@ -84,6 +118,7 @@ jobs:
           upload-artifact: true
 
       - name: Upload APK
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: smart-attendance-ble-v2-${{ github.sha }}

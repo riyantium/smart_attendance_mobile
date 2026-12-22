@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 
 import 'backend_config.dart';
 
@@ -62,11 +63,25 @@ class ApiClient {
       ..headers.addAll(_headers)
       ..followRedirects = false;
     if (body != null) request.body = jsonEncode(body);
-    final response = await _transport
-        .send(request)
-        .timeout(const Duration(seconds: 12));
-    final text = await response.stream.bytesToString();
-    final decoded = text.isEmpty ? <String, dynamic>{} : jsonDecode(text);
+    final cloud = uri.scheme == 'https';
+    final coldStart = cloud && (path.startsWith('/auth/') || path == '/health');
+    final timeout = Duration(seconds: coldStart ? 75 : 20);
+    late http.StreamedResponse response;
+    late String text;
+    try {
+      response = await _transport.send(request).timeout(timeout);
+      text = await response.stream.bytesToString().timeout(timeout);
+    } on TimeoutException {
+      throw ApiException(0, 'Backend connection timed out. A free server may be starting. Retry shortly.');
+    } on http.ClientException {
+      throw ApiException(0, 'Cannot reach the backend. Check your connection and retry.');
+    }
+    dynamic decoded;
+    try {
+      decoded = text.isEmpty ? <String, dynamic>{} : jsonDecode(text);
+    } on FormatException {
+      throw ApiException(response.statusCode, 'Backend is temporarily unavailable. Retry shortly.');
+    }
     final authenticationError = _isAuthenticationError(decoded);
     if (response.statusCode == 401 &&
         authenticationError &&
@@ -270,7 +285,9 @@ class ApiClient {
 
   Future<bool> health() async {
     final uri = Uri.parse('${baseUrl.replaceFirst(RegExp(r'/$'), '')}/health');
-    final response = await http.get(uri).timeout(const Duration(seconds: 5));
+    final response = await _transport.get(uri).timeout(
+      Duration(seconds: uri.scheme == 'https' ? 75 : 12),
+    );
     return response.statusCode == 200;
   }
 
@@ -332,6 +349,9 @@ class ApiClient {
   Future<List<dynamic>> facultySessions() async =>
       (await _requestAny('GET', '/sessions')) as List<dynamic>;
 
+  Future<List<dynamic>> activeFacultySessions() async =>
+      (await _requestAny('GET', '/sessions?status=active')) as List<dynamic>;
+
   Future<List<dynamic>> myAttendance() async =>
       (await _requestAny('GET', '/attendance/my')) as List<dynamic>;
 
@@ -362,13 +382,14 @@ class ApiClient {
     if (!forceRefresh && _facultyDashboardCache != null) {
       return _facultyDashboardCache!;
     }
+    final previous = _facultyDashboardCache;
     final future = _request('GET', '/faculty/dashboard');
     _facultyDashboardCache = future;
     try {
       return await future;
     } catch (_) {
       if (identical(_facultyDashboardCache, future)) {
-        _facultyDashboardCache = null;
+        _facultyDashboardCache = previous;
       }
       rethrow;
     }

@@ -24,6 +24,14 @@ void main() {
       throwsFormatException,
     );
   });
+  test('new cloud build selects its URL and preserves later settings', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    await BackendConfig.save('http://localhost:8000');
+    expect(await BackendConfig.loadForBuild('https://cloud.example'), 'https://cloud.example');
+    await BackendConfig.save('http://localhost:8000');
+    expect(await BackendConfig.loadForBuild('https://cloud.example'), 'http://localhost:8000');
+    expect(await BackendConfig.loadForBuild('https://other.example'), 'https://other.example');
+  });
   test('role destinations exclude unauthorized screens', () {
     expect(roleDestinations['student'], isNot(contains('User Management')));
     expect(roleDestinations['admin'], isNot(contains('Mark Attendance')));

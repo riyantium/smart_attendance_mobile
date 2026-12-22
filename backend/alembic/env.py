@@ -1,8 +1,7 @@
 from logging.config import fileConfig
-import os
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import create_engine, pool, text
 
 from app.config import Settings
 from app.db import Base
@@ -12,7 +11,7 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 settings = Settings()
-config.set_main_option("sqlalchemy.url", os.getenv("DATABASE_URL", settings.database_url))
+config.set_main_option("sqlalchemy.url", settings.sqlalchemy_url.replace("%", "%%"))
 target_metadata = Base.metadata
 
 
@@ -23,10 +22,13 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    connectable = engine_from_config(config.get_section(config.config_ini_section, {}), prefix="sqlalchemy.", poolclass=pool.NullPool)
+    args = {"prepare_threshold": None} if settings.sqlalchemy_url.startswith("postgresql") else {}
+    connectable = create_engine(settings.sqlalchemy_url, poolclass=pool.NullPool, connect_args=args, hide_parameters=True)
     with connectable.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():
+            if connection.dialect.name == "postgresql":
+                connection.execute(text("SELECT pg_advisory_xact_lock(648203915)"))
             context.run_migrations()
 
 

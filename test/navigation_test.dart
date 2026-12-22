@@ -53,6 +53,61 @@ class FakeBle extends Fake implements BleService {
 
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+  testWidgets('reopened faculty can close a session without local GATT keys', (
+    tester,
+  ) async {
+    final ble = FakeBle();
+    var closed = false;
+    final transport = MockClient((request) async {
+      final body = switch (request.url.path) {
+        '/auth/me' => {'role': 'faculty', 'name': 'Faculty'},
+        '/health' => {'ble_verification_mode': 'secure_gatt'},
+        '/faculty/dashboard' => {
+          'faculty_name': 'Faculty',
+          'active_sessions': 1,
+        },
+        '/sessions' =>
+          closed
+              ? []
+              : [
+                  {
+                    'session_id': 'abandoned',
+                    'subject': 'Physics',
+                    'status': 'active',
+                    'opened_at': 100,
+                  },
+                ],
+        '/sessions/abandoned/close' =>
+          (closed = true) ? {'status': 'CLOSED'} : {},
+        _ => <String, dynamic>{},
+      };
+      return http.Response(jsonEncode(body), 200);
+    });
+    await BackendConfig.save('https://saved.example');
+    await BackendConfig.storage.write(
+      key: 'smart_attendance.auth.https://saved.example',
+      value: '{"access":"access","refresh":"refresh"}',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AttendanceHome(
+          bleService: ble,
+          apiFactory: (url) => ApiClient(baseUrl: url, transport: transport),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Attendance Sessions'));
+    await tester.pumpAndSettle();
+    expect(find.text('Physics · Active'), findsOneWidget);
+    expect(ble.secureGattReady, isFalse);
+    await tester.tap(find.text('Close session').first);
+    await tester.pumpAndSettle();
+    expect(closed, isTrue);
+    expect(ble.starts, 0);
+    expect(find.text('Physics · Active'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
   for (final role in ['faculty', 'student', 'admin']) {
     testWidgets('$role restoration uses saved URL and enforces navigation', (
       tester,
@@ -70,6 +125,8 @@ void main() {
             'ble_id': '11111111-1111-4111-8111-111111111111',
           },
           '/sessions/live/qr' => {'qr_token': 'test-qr'},
+          '/sessions' when request.url.queryParameters['status'] == 'active' =>
+            [],
           '/sessions' => [
             {
               'session_id': 'old',
@@ -158,13 +215,17 @@ void main() {
           expect(ble.secureGattReady, isTrue);
           expect(ble.stops, 0);
         }
-        await tester.tap(find.byKey(const ValueKey('faculty-session-selector')));
+        await tester.tap(
+          find.byKey(const ValueKey('faculty-session-selector')),
+        );
         await tester.pumpAndSettle();
         await tester.tap(find.textContaining('Historical subject').last);
         await tester.pumpAndSettle();
         expect(find.text('Historical student'), findsOneWidget);
         expect(requests, contains('/attendance/old'));
-        await tester.tap(find.byKey(const ValueKey('faculty-session-selector')));
+        await tester.tap(
+          find.byKey(const ValueKey('faculty-session-selector')),
+        );
         await tester.pumpAndSettle();
         await tester.tap(find.textContaining('Live subject').last);
         await tester.pumpAndSettle();
@@ -173,8 +234,12 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         await tester.pump();
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.resumed,
         );

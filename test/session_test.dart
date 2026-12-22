@@ -117,7 +117,7 @@ void main() {
       );
       await expectLater(
         offline.restoreSession(),
-        throwsA(isA<http.ClientException>()),
+        throwsA(isA<ApiException>().having((error) => error.status, 'status', 0)),
       );
       expect(offline.refreshToken, 'refresh');
       final revoked = ApiClient(

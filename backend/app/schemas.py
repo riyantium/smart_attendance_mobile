@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -122,7 +122,7 @@ class ErrorResponse(BaseModel):
 
 
 def timestamp(value: datetime) -> int:
-    return int(value.timestamp())
+    return int((value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value).timestamp())
 
 
 def row_to_attendance(row: Any) -> dict[str, Any]:

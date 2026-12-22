@@ -73,9 +73,56 @@ class _AttendanceHomeState extends State<AttendanceHome>
   final studentDashboardKey = GlobalKey<StudentDashboardScreenState>();
   final facultyDashboardKey = GlobalKey<FacultyDashboardScreenState>();
   Timer? facultyPollTimer;
+  Timer? sessionExpiryTimer;
   bool facultyPollBusy = false;
   int facultyPollGeneration = 0;
   int liveAttendanceCount = 0;
+  List<Map<String, dynamic>> recoveredSessions = [];
+  int recoveryGeneration = 0;
+
+  Future<void> discoverActiveSessions() async {
+    if (!isFaculty) return;
+    final generation = ++recoveryGeneration;
+    final owner = client;
+    try {
+      final rows = await owner.activeFacultySessions();
+      if (!mounted ||
+          generation != recoveryGeneration ||
+          !isFaculty ||
+          api != owner) {
+        return;
+      }
+      setState(() {
+        recoveredSessions = rows
+            .whereType<Map>()
+            .map((row) => Map<String, dynamic>.from(row))
+            .where(
+              (row) =>
+                  row['status'] == 'active' &&
+                  row['session_id'] != session?['session_id'],
+            )
+            .toList();
+      });
+    } catch (_) {
+      // Keep the last known list until the connection returns.
+    }
+  }
+
+  Future<void> closeRecoveredSession(String id) async {
+    if (!isFaculty || sessionBusy) return;
+    setState(() => sessionBusy = true);
+    try {
+      await client.closeSession(id);
+      if (session?['session_id'] == id) await _clearLocalSession();
+      await discoverActiveSessions();
+      setStatus('Session closed.');
+    } catch (error) {
+      setStatus('Could not close session: ${friendlyError(error)}');
+    } finally {
+      if (mounted) setState(() => sessionBusy = false);
+    }
+  }
+
   List<String> get destinations => roleDestinations[user?['role']] ?? const [];
   String get page => destinations.isEmpty
       ? ''
@@ -200,6 +247,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
         selectedPage = 0;
       });
       password.clear();
+      unawaited(discoverActiveSessions());
       setStatus('Logged in as ${result['name']} (${result['role']}).');
     } catch (e) {
       setStatus('Login failed: ${friendlyError(e)}');
@@ -222,6 +270,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
       setStatus(
         'Development demo login: ${result['name']} (${result['role']}).',
       );
+      unawaited(discoverActiveSessions());
     } catch (e) {
       setStatus('Demo login failed: ${friendlyError(e)}');
     } finally {
@@ -236,6 +285,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
       if (restored != null && mounted) {
         verificationMode = await client.verificationMode();
         setState(() => user = restored);
+        unawaited(discoverActiveSessions());
         setStatus('Session restored for ${restored['name']}.');
       }
     } catch (_) {
@@ -249,7 +299,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
     try {
       final saved = kReleaseMode
           ? configuredBackendUrl
-          : await BackendConfig.load();
+          : await BackendConfig.loadForBuild(configuredBackendUrl);
       if (saved != null && saved.isNotEmpty) {
         baseUrl.text = BackendConfig.normalize(saved, production: kReleaseMode);
       }
@@ -309,6 +359,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
     try {
       final result = await client.startSession(subject.text.trim());
       session = result;
+      _scheduleSessionExpiry();
       bleId.text = result['ble_id'] as String;
       await refreshQr();
       try {
@@ -366,6 +417,8 @@ class _AttendanceHomeState extends State<AttendanceHome>
   }
 
   Future<void> _clearLocalSession() async {
+    sessionExpiryTimer?.cancel();
+    sessionExpiryTimer = null;
     try {
       await ble.stopScanning();
     } catch (_) {}
@@ -375,6 +428,8 @@ class _AttendanceHomeState extends State<AttendanceHome>
     if (!mounted) return;
     setState(() {
       session = null;
+      recoveryGeneration++;
+      recoveredSessions = [];
       liveAttendanceCount = 0;
       qrToken.clear();
       bleId.clear();
@@ -384,6 +439,25 @@ class _AttendanceHomeState extends State<AttendanceHome>
       fallbackCodeId = null;
       pendingFallbacks = <Map<String, dynamic>>[];
     });
+  }
+
+  void _scheduleSessionExpiry() {
+    sessionExpiryTimer?.cancel();
+    final expires = session?['expires_at'];
+    final id = session?['session_id'];
+    if (expires is! num || id == null) return;
+    final delay = DateTime.fromMillisecondsSinceEpoch(expires.toInt() * 1000)
+        .difference(DateTime.now());
+    sessionExpiryTimer = Timer(
+      delay.isNegative ? Duration.zero : delay,
+      () async {
+        if (!mounted || session?['session_id'] != id) return;
+        _stopFacultyPolling();
+        await _clearLocalSession();
+        setStatus('Session expired. Start a fresh session to advertise again.');
+        unawaited(discoverActiveSessions());
+      },
+    );
   }
 
   Future<void> createFallback() async {
@@ -619,7 +693,9 @@ class _AttendanceHomeState extends State<AttendanceHome>
       }
       _stopFacultyPolling();
     } else if (state == AppLifecycleState.resumed) {
+      _scheduleSessionExpiry();
       _syncFacultyPolling();
+      unawaited(discoverActiveSessions());
     }
   }
 
@@ -627,6 +703,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _stopFacultyPolling();
+    sessionExpiryTimer?.cancel();
     ble.onAdvertisingStateChanged = null;
     unawaited(ble.dispose());
     baseUrl.dispose();
@@ -659,7 +736,8 @@ class _AttendanceHomeState extends State<AttendanceHome>
             onDestinationSelected: (index) {
               setState(() => selectedPage = index);
               _syncFacultyPolling();
-              if (index < destinations.length && destinations[index] == 'Home') {
+              if (index < destinations.length &&
+                  destinations[index] == 'Home') {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
                   if (!mounted) return;
                   unawaited(refreshCurrentPage());
@@ -725,7 +803,10 @@ class _AttendanceHomeState extends State<AttendanceHome>
                       api: client,
                     ),
                   if (isFaculty && page == 'Attendance Records')
-                    FacultyRecordsScreen(api: client),
+                    FacultyRecordsScreen(
+                      api: client,
+                      closeSession: closeRecoveredSession,
+                    ),
                   if (user?['role'] == 'admin' && page == 'User Management')
                     AdminUsersScreen(api: client),
                   if (isStudent && page == 'Home')
@@ -789,6 +870,8 @@ class _AttendanceHomeState extends State<AttendanceHome>
                       pendingFallbacks: pendingFallbacks,
                       attendanceCount: liveAttendanceCount,
                       secureGattReady: ble.secureGattReady,
+                      recoveredSessions: recoveredSessions,
+                      closeRecovered: closeRecoveredSession,
                       subject: subject,
                       qrToken: qrToken,
                       bleId: bleId,

@@ -5,8 +5,9 @@ import '../../api_client.dart';
 
 /// Read-only historical records. It never changes the active BLE session.
 class FacultyRecordsScreen extends StatefulWidget {
-  const FacultyRecordsScreen({super.key, required this.api});
+  const FacultyRecordsScreen({super.key, required this.api, this.closeSession});
   final ApiClient api;
+  final Future<void> Function(String)? closeSession;
   @override
   State<FacultyRecordsScreen> createState() => _FacultyRecordsScreenState();
 }
@@ -82,7 +83,8 @@ class _FacultyRecordsScreenState extends State<FacultyRecordsScreen> {
         future: sessions,
         builder: (context, snapshot) {
           final source = snapshot.data ?? loadedSessions;
-          if (snapshot.connectionState != ConnectionState.done && source == null) {
+          if (snapshot.connectionState != ConnectionState.done &&
+              source == null) {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError && source == null) {
@@ -103,20 +105,23 @@ class _FacultyRecordsScreenState extends State<FacultyRecordsScreen> {
                 .map((row) => Map<String, dynamic>.from(row))
                 .toList();
           }
-          final rows = (source ?? const [])
-              .map((row) => Map<String, dynamic>.from(row))
-              .where((row) {
-                final subject = '${row['subject'] ?? ''}'.toLowerCase();
-                return (search.trim().isEmpty ||
-                        subject.contains(search.trim().toLowerCase())) &&
-                    (statusFilter == null || row['status'] == statusFilter);
-              })
-              .toList()
-            ..sort((a, b) {
-              final left = (a['opened_at'] as num?)?.toInt() ?? 0;
-              final right = (b['opened_at'] as num?)?.toInt() ?? 0;
-              return newestFirst ? right.compareTo(left) : left.compareTo(right);
-            });
+          final rows =
+              (source ?? const [])
+                  .map((row) => Map<String, dynamic>.from(row))
+                  .where((row) {
+                    final subject = '${row['subject'] ?? ''}'.toLowerCase();
+                    return (search.trim().isEmpty ||
+                            subject.contains(search.trim().toLowerCase())) &&
+                        (statusFilter == null || row['status'] == statusFilter);
+                  })
+                  .toList()
+                ..sort((a, b) {
+                  final left = (a['opened_at'] as num?)?.toInt() ?? 0;
+                  final right = (b['opened_at'] as num?)?.toInt() ?? 0;
+                  return newestFirst
+                      ? right.compareTo(left)
+                      : left.compareTo(right);
+                });
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -125,8 +130,11 @@ class _FacultyRecordsScreenState extends State<FacultyRecordsScreen> {
                   leading: Icon(Icons.cloud_off),
                   title: Text('Offline — showing last successful sessions'),
                 ),
-              if (rows.isEmpty) const Text('No attendance sessions match the filters.'),
-              Text('${rows.length} matching session${rows.length == 1 ? '' : 's'}'),
+              if (rows.isEmpty)
+                const Text('No attendance sessions match the filters.'),
+              Text(
+                '${rows.length} matching session${rows.length == 1 ? '' : 's'}',
+              ),
               DropdownButton<String>(
                 key: const ValueKey('faculty-session-selector'),
                 isExpanded: true,
@@ -149,6 +157,20 @@ class _FacultyRecordsScreenState extends State<FacultyRecordsScreen> {
                 onChanged: (value) => setState(() => selected = value),
               ),
               if (selected != null)
+                if (rows.any(
+                      (row) =>
+                          row['session_id'] == selected &&
+                          row['status'] == 'active',
+                    ) &&
+                    widget.closeSession != null)
+                  TextButton(
+                    onPressed: () async {
+                      await widget.closeSession!(selected!);
+                      if (mounted) await refresh();
+                    },
+                    child: const Text('Close session'),
+                  ),
+              if (selected != null)
                 _SessionAttendance(
                   key: ValueKey(selected),
                   api: widget.api,
@@ -165,7 +187,11 @@ class _FacultyRecordsScreenState extends State<FacultyRecordsScreen> {
 }
 
 class _SessionAttendance extends StatefulWidget {
-  const _SessionAttendance({super.key, required this.api, required this.sessionId});
+  const _SessionAttendance({
+    super.key,
+    required this.api,
+    required this.sessionId,
+  });
   final ApiClient api;
   final String sessionId;
   @override
@@ -185,14 +211,21 @@ class _SessionAttendanceState extends State<_SessionAttendance> {
         return const CircularProgressIndicator();
       }
       if (snapshot.hasError) {
-        return const Text('Unable to load attendance records. Retry when online.');
+        return const Text(
+          'Unable to load attendance records. Retry when online.',
+        );
       }
       final rows = (snapshot.data ?? const [])
           .whereType<Map>()
           .map((row) => Map<String, dynamic>.from(row))
           .where((row) => method == null || row['method'] == method)
-          .where((row) => search.trim().isEmpty ||
-              '${row['student_name'] ?? row['student_id']}'.toLowerCase().contains(search.trim().toLowerCase()))
+          .where(
+            (row) =>
+                search.trim().isEmpty ||
+                '${row['student_name'] ?? row['student_id']}'
+                    .toLowerCase()
+                    .contains(search.trim().toLowerCase()),
+          )
           .toList();
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -206,9 +239,18 @@ class _SessionAttendanceState extends State<_SessionAttendance> {
             hint: const Text('Verification method'),
             value: method,
             items: const [
-              DropdownMenuItem(value: 'QR+BLE_GATT_ED25519', child: Text('Secure BLE')),
-              DropdownMenuItem(value: 'QR+BLE_DISCOVERY_PROTOTYPE', child: Text('BLE Prototype')),
-              DropdownMenuItem(value: 'FACULTY_CODE', child: Text('Faculty Approved')),
+              DropdownMenuItem(
+                value: 'QR+BLE_GATT_ED25519',
+                child: Text('Secure BLE'),
+              ),
+              DropdownMenuItem(
+                value: 'QR+BLE_DISCOVERY_PROTOTYPE',
+                child: Text('BLE Prototype'),
+              ),
+              DropdownMenuItem(
+                value: 'FACULTY_CODE',
+                child: Text('Faculty Approved'),
+              ),
             ],
             onChanged: (value) => setState(() => method = value),
           ),
@@ -216,10 +258,12 @@ class _SessionAttendanceState extends State<_SessionAttendance> {
             Text('No attendance records match the filters.'),
             Text('No records yet.'),
           ],
-          ...rows.map((row) => ListTile(
-            title: Text('${row['student_name'] ?? row['student_id']}'),
-            subtitle: Text('${row['method']} • ${row['marked_at']}'),
-          )),
+          ...rows.map(
+            (row) => ListTile(
+              title: Text('${row['student_name'] ?? row['student_id']}'),
+              subtitle: Text('${row['method']} • ${row['marked_at']}'),
+            ),
+          ),
         ],
       );
     },

@@ -5,9 +5,9 @@ import base64
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from fastapi.responses import FileResponse, JSONResponse
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
@@ -292,10 +292,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     settings.validate_runtime()
     engine, factory = create_database(settings, create_tables=settings.auto_create_db)
-    application = FastAPI(title="Smart Attendance API", version="1.0.0")
+    application = FastAPI(title="Smart Attendance API", version="1.0.0",
+                          docs_url=None if settings.production else "/docs",
+                          redoc_url=None if settings.production else "/redoc",
+                          openapi_url=None if settings.production else "/openapi.json")
     application.state.engine = engine
     application.state.session_factory = factory
     application.state.settings = settings
+
+    @application.middleware("http")
+    async def production_guard(request: Request, call_next):
+        if settings.production:
+            if request.url.path != "/health" and request.url.scheme != "https":
+                return JSONResponse(status_code=400, content={"detail": "HTTPS required"})
+            if not settings.credentials_rotated and request.url.path != "/health":
+                return JSONResponse(status_code=503, content={"detail": "Account setup is in progress"})
+        return await call_next(request)
 
     if settings.cors_origin_list:
         application.add_middleware(
@@ -311,9 +323,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             seed_demo_users(db)
 
     @application.get("/health")
-    def health() -> dict:
+    def health():
+        try:
+            with engine.connect() as connection:
+                connection.execute(text("SELECT 1"))
+        except SQLAlchemyError:
+            return JSONResponse(status_code=503, content={"ok": False})
         return {"ok": True, "service": "smart-attendance-backend", "environment": settings.app_env,
-                "ble_verification_mode": settings.ble_verification_mode}
+                "ble_verification_mode": settings.ble_verification_mode,
+                "ready": not settings.production or settings.credentials_rotated}
 
     @application.get("/")
     def root() -> dict:
@@ -323,6 +341,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def login(request: LoginRequest, http_request: Request, db: Session = Depends(db_dependency)):
         identifier = normalize_identifier(request.identifier)
         ip_address = http_request.client.host if http_request.client else "unknown"
+        if db.get_bind().dialect.name == "postgresql":
+            # Serialize attempts for this identity and client across workers.
+            lock_key = int.from_bytes(bytes.fromhex(sha256_text(identifier + "\0" + ip_address))[:8], "big", signed=True)
+            db.execute(select(func.pg_advisory_xact_lock(lock_key)))
         attempt = db.scalar(
             select(LoginAttempt).where(
                 LoginAttempt.identifier == identifier,
@@ -389,9 +411,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             created_at=now,
             expires_at=now + timedelta(seconds=settings.refresh_token_ttl_seconds),
         )
-        token.revoked_at = now
-        token.last_used_at = now
-        token.replaced_by_id = replacement.id
+        claimed = db.execute(
+            update(RefreshToken).where(RefreshToken.id == token.id, RefreshToken.revoked_at.is_(None))
+            .values(revoked_at=now, last_used_at=now, replaced_by_id=replacement.id)
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        if claimed != 1:
+            db.execute(update(RefreshToken).where(
+                RefreshToken.family_id == token.family_id, RefreshToken.revoked_at.is_(None)
+            ).values(revoked_at=now).execution_options(synchronize_session=False))
+            audit(db, user.id, "AUTH_REFRESH_REUSE", token.id, "REVOKED")
+            db.commit()
+            raise HTTPException(status_code=401, detail="Refresh token has been revoked")
         db.add(replacement)
         audit(db, user.id, "AUTH_REFRESH", token.id, "ROTATED")
         db.commit()

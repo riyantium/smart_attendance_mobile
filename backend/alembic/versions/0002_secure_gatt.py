@@ -76,7 +76,7 @@ def _make_challenge_fields_required(connection) -> None:
     else:
         for name in required:
             if columns[name]["nullable"]:
-                op.alter_column(name, existing_type=types[name], nullable=False)
+                op.alter_column("proximity_challenges", name, existing_type=types[name], nullable=False)
 
 
 def upgrade() -> None:

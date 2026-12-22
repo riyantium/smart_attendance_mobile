@@ -56,6 +56,9 @@ backend/app/__pycache__/
 backend/tests/__pycache__/
 backend/.pytest_cache/
 backend/**/data/
+*.sqlite-backup
+*.db-backup
+backend/backups/
 
 # Android release signing material must remain outside version control.
 *.jks

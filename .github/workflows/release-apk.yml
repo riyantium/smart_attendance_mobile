@@ -36,7 +36,8 @@ jobs:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          [[ "${BACKEND_URL}" == https://* ]] || { echo 'backend_url must use HTTPS' >&2; exit 1; }
+          [[ "$BACKEND_URL" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ ]] || { echo 'backend_url must be an HTTPS origin' >&2; exit 1; }
+          curl --fail --silent --show-error --max-time 90 "${BACKEND_URL%/}/health" | python -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["ready"] and d["environment"]=="production" and d["ble_verification_mode"]=="secure_gatt"'
           test -n "${KEYSTORE_B64}"
           printf '%s' "${KEYSTORE_B64}" | base64 --decode > android/app/release.keystore
           chmod 600 android/app/release.keystore
@@ -48,11 +49,12 @@ jobs:
         run: flutter test --reporter expanded
       - name: Build signed release APK
         env:
+          BACKEND_URL: ${{ inputs.backend_url }}
           ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/android/app/release.keystore
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: flutter build apk --release --dart-define=BACKEND_URL=${{ inputs.backend_url }} --build-name=ble-v2-${{ github.run_number }} --build-number=${{ github.run_number }}
+        run: flutter build apk --release "--dart-define=BACKEND_URL=$BACKEND_URL" --build-name=ble-v2-${{ github.run_number }} --build-number=${{ github.run_number }}
       - name: Verify release signature and checksum
         shell: bash
         run: |

@@ -17,4 +17,15 @@ class BackendConfig {
 
   static Future<String?> load() => storage.read(key: 'backend_url');
   static Future<void> save(String url) => storage.write(key: 'backend_url', value: normalize(url));
+
+  static Future<String?> loadForBuild(String configuredUrl) async {
+    if (configuredUrl.isEmpty) return load();
+    final configured = normalize(configuredUrl);
+    final previous = await storage.read(key: 'backend_build_url');
+    if (previous != configured) {
+      await save(configured);
+      await storage.write(key: 'backend_build_url', value: configured);
+    }
+    return load();
+  }
 }

@@ -10,8 +10,9 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 class Settings(BaseSettings):
     app_env: str = Field(default="development", alias="APP_ENV")
-    database_url: str = Field(default="sqlite:///./backend/data/attendance.db", alias="DATABASE_URL")
-    secret_key: str = Field(default="development-only-change-this-secret", alias="SECRET_KEY")
+    database_url: str = Field(default="sqlite:///./backend/data/attendance.db", alias="DATABASE_URL", repr=False)
+    secret_key: str = Field(default="development-only-change-this-secret", alias="SECRET_KEY", repr=False)
+    credentials_rotated: bool = Field(default=False, alias="CREDENTIALS_ROTATED")
     qr_ttl_seconds: int = Field(default=30, alias="QR_TTL_SECONDS")
     session_ttl_seconds: int = Field(default=3600, alias="SESSION_TTL_SECONDS")
     fallback_ttl_seconds: int = Field(default=300, alias="FALLBACK_TTL_SECONDS")
@@ -39,13 +40,41 @@ class Settings(BaseSettings):
     def database_path(self) -> Path | None:
         if not self.database_url.startswith("sqlite:///"):
             return None
-        return Path(self.database_url.removeprefix("sqlite:///"))
+        raw = self.database_url.removeprefix("sqlite:///")
+        if raw == ":memory:":
+            return None
+        path = Path(raw)
+        return path if path.is_absolute() else (BACKEND_DIR.parent / path).resolve()
+
+    @property
+    def sqlalchemy_url(self) -> str:
+        url = self.database_url
+        if self.database_path is not None:
+            return "sqlite:///" + self.database_path.as_posix()
+        if url.startswith("postgres://"):
+            url = "postgresql://" + url.removeprefix("postgres://")
+        if url.startswith("postgresql://"):
+            url = "postgresql+psycopg://" + url.removeprefix("postgresql://")
+        return url
+
+    @property
+    def production(self) -> bool:
+        return self.app_env.lower() in {"production", "prod"}
 
     def validate_runtime(self) -> None:
-        if self.app_env.lower() in {"production", "prod"} and self.secret_key.startswith("development-only"):
-            raise RuntimeError("SECRET_KEY must be configured outside development.")
-        if self.app_env.lower() in {"production", "prod"} and self.allow_demo_login:
+        if self.production and (len(self.secret_key) < 32 or self.secret_key.startswith("development-only")):
+            raise RuntimeError("Production requires a strong SECRET_KEY of at least 32 characters.")
+        if self.production and self.allow_demo_login:
             raise RuntimeError("ALLOW_DEMO_LOGIN must be false in production.")
+        if self.production and (not self.sqlalchemy_url.startswith("postgresql+psycopg://") or self.auto_create_db or self.ble_verification_mode != "secure_gatt"):
+            raise RuntimeError("Production requires PostgreSQL, migrations and secure_gatt.")
+        if self.production and any(not origin.startswith("https://") for origin in self.cors_origin_list):
+            raise RuntimeError("Production CORS origins must use HTTPS.")
+        if self.production:
+            from sqlalchemy.engine import make_url
+            url = make_url(self.sqlalchemy_url)
+            if url.query.get("sslmode") not in {"require", "verify-ca", "verify-full"}:
+                raise RuntimeError("Production PostgreSQL requires sslmode=require or stronger.")
         if self.ble_verification_mode not in {"prototype", "secure_gatt"}:
             raise RuntimeError("BLE_VERIFICATION_MODE must be prototype or secure_gatt.")
 

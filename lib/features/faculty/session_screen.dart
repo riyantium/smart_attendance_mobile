@@ -13,6 +13,8 @@ class FacultySessionScreen extends StatelessWidget {
     required this.pendingFallbacks,
     required this.attendanceCount,
     required this.secureGattReady,
+    this.recoveredSessions = const [],
+    this.closeRecovered,
     required this.subject,
     required this.qrToken,
     required this.bleId,
@@ -31,6 +33,8 @@ class FacultySessionScreen extends StatelessWidget {
   final List<Map<String, dynamic>> pendingFallbacks;
   final int attendanceCount;
   final bool secureGattReady;
+  final List<Map<String, dynamic>> recoveredSessions;
+  final void Function(String)? closeRecovered;
   final TextEditingController subject;
   final TextEditingController qrToken;
   final TextEditingController bleId;
@@ -51,6 +55,19 @@ class FacultySessionScreen extends StatelessWidget {
             'Faculty session',
             style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
           ),
+          for (final recovered in recoveredSessions)
+            ListTile(
+              title: Text('${recovered['subject']} · Active'),
+              subtitle: const Text(
+                'Session recovered from the server. Local BLE keys are unavailable. Close it and start a fresh session.',
+              ),
+              trailing: TextButton(
+                onPressed: sessionBusy || closeRecovered == null
+                    ? null
+                    : () => closeRecovered!(recovered['session_id'] as String),
+                child: const Text('Close session'),
+              ),
+            ),
           TextField(
             controller: subject,
             decoration: const InputDecoration(labelText: 'Subject'),
@@ -59,7 +76,11 @@ class FacultySessionScreen extends StatelessWidget {
             spacing: 8,
             children: [
               FilledButton(
-                onPressed: isFaculty && session == null && !sessionBusy
+                onPressed:
+                    isFaculty &&
+                        session == null &&
+                        recoveredSessions.isEmpty &&
+                        !sessionBusy
                     ? startSession
                     : null,
                 child: const Text('Start + advertise BLE'),

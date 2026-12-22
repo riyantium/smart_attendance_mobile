@@ -25,6 +25,7 @@ import '../features/faculty/session_screen.dart';
 import '../features/faculty/records_screen.dart';
 import '../features/faculty/dashboard_screen.dart';
 import '../features/admin/users_screen.dart';
+import '../features/academics/academics_screen.dart';
 
 class AttendanceHome extends StatefulWidget {
   const AttendanceHome({super.key, this.bleService, this.apiFactory});
@@ -345,7 +346,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
     }
   }
 
-  Future<void> startSession() async {
+  Future<void> startSession({String? lectureId}) async {
     if (sessionBusy) return;
     if (!isFaculty) {
       setStatus('Only a faculty account can start an attendance session.');
@@ -357,7 +358,9 @@ class _AttendanceHomeState extends State<AttendanceHome>
     }
     setState(() => sessionBusy = true);
     try {
-      final result = await client.startSession(subject.text.trim());
+      final result = lectureId == null
+          ? await client.startSession(subject.text.trim())
+          : await client.academicPost('lectures/$lectureId/start', {});
       session = result;
       _scheduleSessionExpiry();
       bleId.text = result['ble_id'] as String;
@@ -809,6 +812,18 @@ class _AttendanceHomeState extends State<AttendanceHome>
                     ),
                   if (user?['role'] == 'admin' && page == 'User Management')
                     AdminUsersScreen(api: client),
+                  if (page == 'Academics')
+                    AcademicsScreen(
+                      api: client,
+                      role: user!['role'] as String,
+                      onStart: (id) async {
+                        await startSession(lectureId: id);
+                        if (mounted && session != null) {
+                          setState(() => selectedPage = destinations.indexOf('Attendance Sessions'));
+                          _syncFacultyPolling();
+                        }
+                      },
+                    ),
                   if (isStudent && page == 'Home')
                     StudentDashboardScreen(
                       key: studentDashboardKey,

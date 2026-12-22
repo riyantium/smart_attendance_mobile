@@ -66,7 +66,7 @@ def test_fresh_database_migrates_zero_to_head_and_backend_starts(tmp_path: Path,
         with TestClient(app) as client:
             assert client.get("/health").status_code == 200
         with app.state.session_factory() as db:
-            assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0003_real_authentication"
+            assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0004_academic"
     finally:
         engine.dispose()
 
@@ -113,7 +113,7 @@ def test_recovery_from_partially_applied_secure_migration(tmp_path: Path, monkey
         row = connection.execute(text("SELECT nonce, qr_token_digest, protocol_version FROM proximity_challenges WHERE id='challenge-1'")).one()
         assert row == ("old-digest", "old-digest", 1)
         assert connection.execute(text("SELECT COUNT(*) FROM attendance_sessions")).scalar_one() == 1
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0003_real_authentication"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0004_academic"
     _assert_secure_schema(engine)
     engine.dispose()
 

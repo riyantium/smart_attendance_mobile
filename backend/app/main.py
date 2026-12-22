@@ -3,7 +3,7 @@ from typing import Annotated, Callable
 import uuid
 import base64
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import func, select, text, update
@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
 from .db import create_database
+from . import academic_service
+from .academic_api import router as academic_router
 from .models import (
     AttendanceRecord,
     AttendanceSession,
@@ -476,8 +478,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def list_users(
         _: User = Depends(require_roles("admin")),
         db: Session = Depends(db_dependency),
+        search: str = Query("", max_length=100),
+        limit: int = Query(100, ge=1, le=100),
+        offset: int = Query(0, ge=0),
     ):
-        return [user_response(user) for user in db.scalars(select(User).order_by(User.username)).all()]
+        query = select(User)
+        if search:
+            query = query.where(User.name.icontains(search, autoescape=True) |
+                                User.username.icontains(search, autoescape=True))
+        return [user_response(user) for user in db.scalars(query.order_by(User.username, User.id)
+            .limit(limit).offset(offset)).all()]
 
     @application.post("/admin/users", response_model=UserResponse, status_code=201)
     def create_user(
@@ -777,6 +787,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if qr.get("typ") != "attendance_qr" or str(qr.get("session_id")) != session_id:
             raise HTTPException(status_code=400, detail="Invalid attendance QR token")
         session = open_session(db, session_id, student.id)
+        academic_service.eligible_session(db, session.id, student.id)
         if qr.get("nonce") != session.nonce or qr.get("ble_id") != session.ble_id:
             raise HTTPException(status_code=400, detail="QR does not belong to this session")
         if not session.faculty_public_key:
@@ -811,6 +822,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if qr.get("typ") != "attendance_qr":
             raise HTTPException(status_code=400, detail="Invalid attendance QR token")
         session = open_session(db, str(qr.get("session_id")), student.id)
+        academic_service.eligible_session(db, session.id, student.id)
         if qr.get("nonce") != session.nonce:
             raise HTTPException(status_code=400, detail="QR does not belong to this session")
         if request.ble_id != session.ble_id or qr.get("ble_id") != session.ble_id:
@@ -901,6 +913,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         student = db.scalar(select(User).where(User.id == request.student_id, User.role == "student", User.active.is_(True)))
         if not student:
             raise HTTPException(status_code=404, detail="Student not found")
+        academic_service.eligible_session(db, session.id, student.id)
         if db.scalar(
             select(AttendanceRecord.id).where(
                 AttendanceRecord.session_id == session.id,
@@ -1069,6 +1082,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not code or code.faculty_id != faculty.id or code.status != "PENDING_INSPECTION":
             raise HTTPException(status_code=400, detail="Code is not awaiting inspection")
         session = open_session(db, code.session_id, faculty.id)
+        academic_service.eligible_session(db, session.id, code.student_id)
         if faculty.role == "faculty" and session.faculty_id != faculty.id:
             raise HTTPException(status_code=403, detail="Session belongs to another faculty member")
         if expire_fallback(code, db, faculty.id):
@@ -1128,6 +1142,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Session not found")
         if session.closed_at is None:
             session.closed_at = utc_now()
+            academic_service.finalize_session(db, session.id)
             invalidate_fallback_codes(db, session.id)
             audit(db, faculty.id, "SESSION_CLOSED", session.id, "OK")
             db.commit()
@@ -1269,6 +1284,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for record, student_name in rows
         ]
 
+    application.include_router(academic_router(db_dependency, require_roles, audit, settings))
     return application
 
 

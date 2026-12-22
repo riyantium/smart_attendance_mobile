@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     database_url: str = Field(default="sqlite:///./backend/data/attendance.db", alias="DATABASE_URL", repr=False)
     secret_key: str = Field(default="development-only-change-this-secret", alias="SECRET_KEY", repr=False)
     credentials_rotated: bool = Field(default=False, alias="CREDENTIALS_ROTATED")
+    institution_timezone: str = Field(default="Asia/Kolkata", alias="INSTITUTION_TIMEZONE")
+    attendance_threshold: float = Field(default=75, ge=1, le=100, alias="ATTENDANCE_THRESHOLD")
     qr_ttl_seconds: int = Field(default=30, alias="QR_TTL_SECONDS")
     session_ttl_seconds: int = Field(default=3600, alias="SESSION_TTL_SECONDS")
     fallback_ttl_seconds: int = Field(default=300, alias="FALLBACK_TTL_SECONDS")

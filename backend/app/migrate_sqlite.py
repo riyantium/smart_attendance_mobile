@@ -40,7 +40,7 @@ def validate_source(conn) -> None:
         raise ValueError("Source integrity check failed")
     if conn.exec_driver_sql("PRAGMA foreign_key_check").first():
         raise ValueError("Source foreign key check failed")
-    if conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() != "0003_real_authentication":
+    if conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() not in {"0003_real_authentication", "0004_academic"}:
         raise ValueError("Upgrade the source to the current Alembic revision first")
 
 
@@ -49,8 +49,17 @@ def transfer(source, target, dry_run=False) -> dict[str, int]:
     validate_source(source)
     if target.dialect.name == "postgresql":
         target.execute(text("SELECT pg_advisory_xact_lock(648203916)"))
-    if target.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() != "0003_real_authentication":
+    if target.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() not in {"0003_real_authentication", "0004_academic"}:
         raise ValueError("Target must be at the current Alembic revision")
+    if target.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() != source.exec_driver_sql(
+            "SELECT version_num FROM alembic_version").scalar_one():
+        raise ValueError("Source and target revisions must match")
+    for table in Base.metadata.tables.values():
+        if table.name.startswith("academic_") and table.name in inspect(target).get_table_names():
+            if target.scalar(select(func.count()).select_from(table)):
+                raise ValueError("Target contains academic data")
+            if table.name in inspect(source).get_table_names() and source.scalar(select(func.count()).select_from(table)):
+                raise ValueError("Academic data import requires a separate reviewed migration")
     expected = set(COPY_TABLES) | EPHEMERAL
     inspector = inspect(target)
     if not expected.issubset(set(inspector.get_table_names())):

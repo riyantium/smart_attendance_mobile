@@ -28,7 +28,9 @@ class FacultyDashboardScreenState extends State<FacultyDashboardScreen> {
   DateTime? lastRefresh;
 
   Future<void> refresh() async {
-    setState(() => dashboard = widget.api.facultyDashboard(forceRefresh: true));
+    setState(() {
+      dashboard = widget.api.facultyDashboard(forceRefresh: true);
+    });
     try {
       await dashboard;
       if (mounted) setState(() => lastRefresh = DateTime.now());

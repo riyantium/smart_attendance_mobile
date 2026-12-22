@@ -171,6 +171,7 @@ void main() {
         expect(find.text('Historical student'), findsNothing);
         expect(find.text('No records yet.'), findsOneWidget);
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.resumed,
         );

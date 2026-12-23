@@ -49,7 +49,7 @@ class BleService {
   bool get isScanning => _scanning || FlutterBluePlus.isScanningNow;
   bool get isAdvertising =>
       _advertising && FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on;
-  bool get secureGattReady => _secureGattReady;
+  bool get secureGattReady => _secureGattReady && isAdvertising;
   String get secureGattStatus => _secureGattStatus;
   String get secureGattRegistrationStatus => _secureGattRegistrationStatus;
   int? get lastGattMtu => _lastGattMtu;

@@ -54,7 +54,15 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: flutter build apk --release "--dart-define=BACKEND_URL=$BACKEND_URL" --build-name=ble-v2-${{ github.run_number }} --build-number=${{ github.run_number }}
+        run: flutter build apk --release "--dart-define=BACKEND_URL=$BACKEND_URL" --build-number=${{ github.run_number }}
+      - name: Build signed Android App Bundle
+        env:
+          BACKEND_URL: ${{ inputs.backend_url }}
+          ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/android/app/release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: flutter build appbundle --release "--dart-define=BACKEND_URL=$BACKEND_URL" --build-number=${{ github.run_number }}
       - name: Verify release signature and checksum
         shell: bash
         run: |
@@ -65,6 +73,9 @@ jobs:
           "${apksigner}" verify --verbose --print-certs "${apk}"
           "${zipalign}" -c -v 4 "${apk}"
           sha256sum "${apk}" | tee "${apk}.sha256"
+          bundle=build/app/outputs/bundle/release/app-release.aab
+          jarsigner -verify "${bundle}"
+          sha256sum "${bundle}" | tee "${bundle}.sha256"
       - name: Remove keystore before artifact upload
         if: always()
         run: rm -f android/app/release.keystore
@@ -84,5 +95,7 @@ jobs:
           path: |
             build/app/outputs/flutter-apk/app-release.apk
             build/app/outputs/flutter-apk/app-release.apk.sha256
+            build/app/outputs/bundle/release/app-release.aab
+            build/app/outputs/bundle/release/app-release.aab.sha256
           if-no-files-found: error
 

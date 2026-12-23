@@ -1,0 +1,3 @@
+# Final demonstration
+
+Install the cloud development APK on both Android phones and sign in with existing accounts. An administrator creates a department, year, program, semester, division, subject, profiles, offering, class enrollment, faculty assignment and subject enrollment. Create a timetable if needed. Log in as faculty and start the assigned lecture. Keep the QR visible. On the student phone scan it and complete secure GATT. Repeat to verify duplicate rejection. Use a second student account for faculty-approved fallback and verify a rejected request creates no attendance. Close the session and inspect the finalized report, percentages and Excel export. Keep credentials private.

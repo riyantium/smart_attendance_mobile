@@ -2,6 +2,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Callable
 import uuid
 import base64
+import json
+import logging
+import time
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -304,12 +307,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @application.middleware("http")
     async def production_guard(request: Request, call_next):
+        started = time.monotonic()
+        request_id = uuid.uuid4().hex
+        response = None
         if settings.production:
             if request.url.path != "/health" and request.url.scheme != "https":
-                return JSONResponse(status_code=400, content={"detail": "HTTPS required"})
-            if not settings.credentials_rotated and request.url.path != "/health":
-                return JSONResponse(status_code=503, content={"detail": "Account setup is in progress"})
-        return await call_next(request)
+                response = JSONResponse(status_code=400, content={"detail": "HTTPS required"})
+            elif not settings.credentials_rotated and request.url.path != "/health":
+                response = JSONResponse(status_code=503, content={"detail": "Account setup is in progress"})
+        if response is None:
+            try:
+                response = await call_next(request)
+            except Exception:
+                if not settings.production:
+                    raise
+                response = JSONResponse(status_code=500, content={"detail": "Service temporarily unavailable"})
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Cache-Control"] = "no-store"
+        if settings.production and request.url.scheme == "https":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        response.headers["X-Request-ID"] = request_id
+        route = request.scope.get("route")
+        logging.getLogger("uvicorn.error").info(json.dumps({
+            "event": "http_request", "request_id": request_id,
+            "route": getattr(route, "path", "unmatched"), "method": request.method,
+            "status": response.status_code, "duration_ms": round((time.monotonic() - started) * 1000, 2),
+        }))
+        return response
 
     if settings.cors_origin_list:
         application.add_middleware(

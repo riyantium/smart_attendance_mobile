@@ -1,0 +1,601 @@
+{
+  "schema": {
+    "departments": [
+      {
+        "name": "name",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "code",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ],
+    "years": [
+      {
+        "name": "name",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "starts_on",
+        "type": "date",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "ends_on",
+        "type": "date",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ],
+    "programs": [
+      {
+        "name": "department_id",
+        "type": "str",
+        "required": true,
+        "reference": "departments"
+      },
+      {
+        "name": "name",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "code",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ],
+    "semesters": [
+      {
+        "name": "year_id",
+        "type": "str",
+        "required": true,
+        "reference": "years"
+      },
+      {
+        "name": "program_id",
+        "type": "str",
+        "required": true,
+        "reference": "programs"
+      },
+      {
+        "name": "study_year",
+        "type": "int",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "number",
+        "type": "int",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ],
+    "divisions": [
+      {
+        "name": "semester_id",
+        "type": "str",
+        "required": true,
+        "reference": "semesters"
+      },
+      {
+        "name": "name",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ],
+    "batches": [
+      {
+        "name": "division_id",
+        "type": "str",
+        "required": true,
+        "reference": "divisions"
+      },
+      {
+        "name": "name",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ],
+    "subjects": [
+      {
+        "name": "program_id",
+        "type": "str",
+        "required": true,
+        "reference": "programs"
+      },
+      {
+        "name": "name",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "code",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "classification",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ],
+    "students": [
+      {
+        "name": "user_id",
+        "type": "str",
+        "required": true,
+        "reference": "users"
+      },
+      {
+        "name": "prn",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "roll_number",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ],
+    "faculty": [
+      {
+        "name": "user_id",
+        "type": "str",
+        "required": true,
+        "reference": "users"
+      },
+      {
+        "name": "department_id",
+        "type": "str",
+        "required": true,
+        "reference": "departments"
+      },
+      {
+        "name": "institutional_id",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ],
+    "offerings": [
+      {
+        "name": "subject_id",
+        "type": "str",
+        "required": true,
+        "reference": "subjects"
+      },
+      {
+        "name": "division_id",
+        "type": "str",
+        "required": true,
+        "reference": "divisions"
+      },
+      {
+        "name": "batch_id",
+        "type": "str",
+        "required": false,
+        "reference": "batches"
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ],
+    "assignments": [
+      {
+        "name": "offering_id",
+        "type": "str",
+        "required": true,
+        "reference": "offerings"
+      },
+      {
+        "name": "faculty_id",
+        "type": "str",
+        "required": true,
+        "reference": "faculty"
+      },
+      {
+        "name": "starts_on",
+        "type": "date",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "ends_on",
+        "type": "date",
+        "required": false,
+        "reference": null
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ],
+    "enrollments": [
+      {
+        "name": "offering_id",
+        "type": "str",
+        "required": true,
+        "reference": "offerings"
+      },
+      {
+        "name": "student_id",
+        "type": "str",
+        "required": true,
+        "reference": "students"
+      },
+      {
+        "name": "starts_on",
+        "type": "date",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "ends_on",
+        "type": "date",
+        "required": false,
+        "reference": null
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ],
+    "class_enrollments": [
+      {
+        "name": "division_id",
+        "type": "str",
+        "required": true,
+        "reference": "divisions"
+      },
+      {
+        "name": "batch_id",
+        "type": "str",
+        "required": false,
+        "reference": "batches"
+      },
+      {
+        "name": "student_id",
+        "type": "str",
+        "required": true,
+        "reference": "students"
+      },
+      {
+        "name": "roll_number",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "starts_on",
+        "type": "date",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "ends_on",
+        "type": "date",
+        "required": false,
+        "reference": null
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ],
+    "timetables": [
+      {
+        "name": "offering_id",
+        "type": "str",
+        "required": true,
+        "reference": "offerings"
+      },
+      {
+        "name": "faculty_id",
+        "type": "str",
+        "required": true,
+        "reference": "faculty"
+      },
+      {
+        "name": "weekday",
+        "type": "int",
+        "required": false,
+        "reference": null
+      },
+      {
+        "name": "starts_at",
+        "type": "time",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "ends_at",
+        "type": "time",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "room",
+        "type": "str",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "starts_on",
+        "type": "date",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "ends_on",
+        "type": "date",
+        "required": true,
+        "reference": null
+      },
+      {
+        "name": "one_date",
+        "type": "date",
+        "required": false,
+        "reference": null
+      },
+      {
+        "name": "active",
+        "type": "bool",
+        "required": false,
+        "reference": null
+      }
+    ]
+  },
+  "rows": {
+    "departments": [
+      {
+        "id": "93b929590e9a44eeb2a39ff1bcfe260d",
+        "name": "Computing",
+        "code": "CS",
+        "active": true
+      }
+    ],
+    "years": [
+      {
+        "id": "5c05768d26054740b6d3087b9f6c01b2",
+        "name": "Academic year",
+        "starts_on": "2026-12-23",
+        "ends_on": "2099-12-31",
+        "active": true
+      }
+    ],
+    "programs": [
+      {
+        "id": "4d384f9211b04f22b66fb74d578af06f",
+        "department_id": "93b929590e9a44eeb2a39ff1bcfe260d",
+        "name": "Program",
+        "code": "P",
+        "active": true
+      }
+    ],
+    "semesters": [
+      {
+        "id": "4dd2f830cbd948feb9a90e893a1a8005",
+        "year_id": "5c05768d26054740b6d3087b9f6c01b2",
+        "program_id": "4d384f9211b04f22b66fb74d578af06f",
+        "study_year": 2,
+        "number": 3,
+        "active": true
+      }
+    ],
+    "divisions": [
+      {
+        "id": "43733f3f3e6b49688c53eb86b9caa849",
+        "semester_id": "4dd2f830cbd948feb9a90e893a1a8005",
+        "name": "A",
+        "active": true
+      }
+    ],
+    "batches": [
+      {
+        "id": "a3d5aee7cca74c91a423f953fe00c49d",
+        "division_id": "43733f3f3e6b49688c53eb86b9caa849",
+        "name": "B1",
+        "active": true
+      }
+    ],
+    "subjects": [
+      {
+        "id": "acfb662b05814622baf29b9a71048baf",
+        "program_id": "4d384f9211b04f22b66fb74d578af06f",
+        "name": "=Networks",
+        "code": "NET",
+        "classification": "practical",
+        "active": true
+      }
+    ],
+    "students": [
+      {
+        "id": "186bc2b7a4d94b7abe6429df02789294",
+        "user_id": "student-1",
+        "prn": "P1",
+        "roll_number": "1",
+        "active": true
+      },
+      {
+        "id": "ed01c8c4413c42598b17941e17189e6d",
+        "user_id": "student-2",
+        "prn": "P2",
+        "roll_number": "2",
+        "active": true
+      }
+    ],
+    "faculty": [
+      {
+        "id": "ce44622e2e834e098ea73189e62ad720",
+        "user_id": "faculty-1",
+        "department_id": "93b929590e9a44eeb2a39ff1bcfe260d",
+        "institutional_id": "F1",
+        "active": true
+      }
+    ],
+    "offerings": [
+      {
+        "id": "de4ecbe88aac4970b2e49fc250038fbe",
+        "subject_id": "acfb662b05814622baf29b9a71048baf",
+        "division_id": "43733f3f3e6b49688c53eb86b9caa849",
+        "batch_id": "a3d5aee7cca74c91a423f953fe00c49d",
+        "active": true
+      }
+    ],
+    "assignments": [
+      {
+        "id": "5609deacc2104c02ad3ce04480661759",
+        "offering_id": "de4ecbe88aac4970b2e49fc250038fbe",
+        "faculty_id": "ce44622e2e834e098ea73189e62ad720",
+        "starts_on": "2026-12-23",
+        "ends_on": null,
+        "active": true
+      }
+    ],
+    "enrollments": [
+      {
+        "id": "694a148e8e9941ad9e1ba64c9210299a",
+        "offering_id": "de4ecbe88aac4970b2e49fc250038fbe",
+        "student_id": "186bc2b7a4d94b7abe6429df02789294",
+        "starts_on": "2026-12-23",
+        "ends_on": null,
+        "active": true
+      }
+    ],
+    "class_enrollments": [
+      {
+        "id": "3078809986534a89b374f28d9b636103",
+        "division_id": "43733f3f3e6b49688c53eb86b9caa849",
+        "batch_id": "a3d5aee7cca74c91a423f953fe00c49d",
+        "student_id": "186bc2b7a4d94b7abe6429df02789294",
+        "roll_number": "1",
+        "starts_on": "2026-12-23",
+        "ends_on": null,
+        "active": true
+      }
+    ],
+    "timetables": [],
+    "users": [
+      {
+        "id": "admin-1",
+        "name": "Demo Admin",
+        "username": "admin-1",
+        "email": "admin-1@example.invalid",
+        "role": "admin",
+        "active": true
+      },
+      {
+        "id": "faculty-1",
+        "name": "Demo Faculty",
+        "username": "faculty-1",
+        "email": "faculty-1@example.invalid",
+        "role": "faculty",
+        "active": true
+      },
+      {
+        "id": "student-1",
+        "name": "Aarav Patil",
+        "username": "student-1",
+        "email": "student-1@example.invalid",
+        "role": "student",
+        "active": true
+      },
+      {
+        "id": "student-2",
+        "name": "Sneha Kulkarni",
+        "username": "student-2",
+        "email": "student-2@example.invalid",
+        "role": "student",
+        "active": true
+      },
+      {
+        "id": "student-3",
+        "name": "Rohan Deshmukh",
+        "username": "student-3",
+        "email": "student-3@example.invalid",
+        "role": "student",
+        "active": true
+      }
+    ]
+  }
+}

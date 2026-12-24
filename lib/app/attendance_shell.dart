@@ -75,6 +75,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
   final studentDashboardKey = GlobalKey<StudentDashboardScreenState>();
   final facultyDashboardKey = GlobalKey<FacultyDashboardScreenState>();
   Timer? facultyPollTimer;
+  Timer? offlineRetryTimer;
   Timer? sessionExpiryTimer;
   bool facultyPollBusy = false;
   int facultyPollGeneration = 0;
@@ -681,6 +682,9 @@ class _AttendanceHomeState extends State<AttendanceHome>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    offlineRetryTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted && client.dashboardOffline) unawaited(refreshCurrentPage());
+    });
     ble.onAdvertisingStateChanged = (active) {
       if (mounted) setState(() => advertising = active);
     };
@@ -697,6 +701,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
       }
       _stopFacultyPolling();
     } else if (state == AppLifecycleState.resumed) {
+      unawaited(refreshCurrentPage());
       _scheduleSessionExpiry();
       _syncFacultyPolling();
       unawaited(discoverActiveSessions());
@@ -706,6 +711,7 @@ class _AttendanceHomeState extends State<AttendanceHome>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    offlineRetryTimer?.cancel();
     _stopFacultyPolling();
     sessionExpiryTimer?.cancel();
     ble.onAdvertisingStateChanged = null;
@@ -820,18 +826,24 @@ class _AttendanceHomeState extends State<AttendanceHome>
                       onStart: (id) async {
                         await startSession(lectureId: id);
                         if (mounted && session != null) {
-                          setState(() => selectedPage = destinations.indexOf('Attendance Sessions'));
+                          setState(
+                            () => selectedPage = destinations.indexOf(
+                              'Attendance Sessions',
+                            ),
+                          );
                           _syncFacultyPolling();
                         }
                       },
                     ),
-                    if (page == 'Home')
-                      AcademicHomeSummary(
-                        api: client,
-                        role: user!['role'] as String,
-                        onOpen: () => setState(() => selectedPage = destinations.indexOf('Academics')),
+                  if (page == 'Home')
+                    AcademicHomeSummary(
+                      api: client,
+                      role: user!['role'] as String,
+                      onOpen: () => setState(
+                        () => selectedPage = destinations.indexOf('Academics'),
                       ),
-                    if (isStudent && page == 'Home')
+                    ),
+                  if (isStudent && page == 'Home')
                     StudentDashboardScreen(
                       key: studentDashboardKey,
                       api: client,

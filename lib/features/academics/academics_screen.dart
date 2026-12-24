@@ -1,4 +1,6 @@
 // ignore_for_file: deprecated_member_use
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -6,6 +8,7 @@ import '../../api_client.dart';
 import 'academic_catalog.dart';
 import 'academic_entity_dialog.dart';
 import 'academic_value_dialog.dart';
+import 'subject_classes_dialog.dart';
 
 class AcademicsScreen extends StatefulWidget {
   const AcademicsScreen({
@@ -38,6 +41,7 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
   int generation = 0;
   bool editing = false;
   AcademicCatalog? managementCatalog;
+  Timer? offlineRetry;
   static const channel = MethodChannel('smart_attendance/documents');
   static const reports = [
     'student',
@@ -53,6 +57,20 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
   void initState() {
     super.initState();
     load();
+    offlineRetry = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted &&
+          !loading &&
+          widget.api.academicOffline &&
+          (section == 'Overview' || section == 'Timetable')) {
+        load();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    offlineRetry?.cancel();
+    super.dispose();
   }
 
   Future<void> load() async {
@@ -138,6 +156,18 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
           .showSnackBar(const SnackBar(content: Text('Academic entry saved.')));
       await load();
     }
+  }
+
+  Future<void> subjectClasses(Map<String, dynamic> subject) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => SubjectClassesDialog(
+        api: widget.api,
+        schema: schema,
+        subject: subject,
+      ),
+    );
+    if (mounted) await load();
   }
 
   Future<void> download(String format) async {
@@ -392,7 +422,7 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
           DropdownButton<String>(
             value: kind,
             items: [
-              for (final k in schema.keys)
+              for (final k in schema.keys.where((k) => k != 'offerings'))
                 DropdownMenuItem(value: k, child: Text(academicNames[k] ?? k)),
             ],
             onChanged: (v) {
@@ -431,7 +461,7 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                 ),
               const ListTile(
                 title: Text(
-                  'Complete class enrollment before subject enrollment. Assign faculty before creating timetables. Each form shows missing prerequisites.',
+                  'Use Subjects → Classes & faculty to add class associations and assign faculty. Complete class enrollment before subject enrollment, then create timetables.',
                 ),
               ),
             ],
@@ -597,9 +627,21 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                         child: const Text('Plan'),
                       )
                     : section == 'Manage'
-                    ? TextButton(
-                        onPressed: () => edit(Map<String, dynamic>.from(item)),
-                        child: const Text('Edit'),
+                    ? Wrap(
+                        children: [
+                          if (kind == 'subjects')
+                            TextButton(
+                              onPressed: () => subjectClasses(
+                                Map<String, dynamic>.from(item),
+                              ),
+                              child: const Text('Classes & faculty'),
+                            ),
+                          TextButton(
+                            onPressed: () =>
+                                edit(Map<String, dynamic>.from(item)),
+                            child: const Text('Edit'),
+                          ),
+                        ],
                       )
                     : section == 'Timetable' &&
                           widget.role != 'student' &&

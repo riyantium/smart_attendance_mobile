@@ -1,0 +1,13 @@
+# Subject management and attendance registers
+
+In Academics → Manage → Subjects, create or edit the subject, then open **Classes & faculty** on its row. Add a class association using a named division and optional practical batch. The division identifies the academic year and semester. Assign faculty with effective dates in the same view. Existing offerings and assignments retain their IDs. Historical relationships cannot be reassigned to another class or person. End or deactivate an assignment and create a new one when needed. Student enrollments and timetables remain separate.
+
+Standard student, subject, lecture, division and batch exports now use a lecture-wise register. Filter by offering and date for a single class. Broader filters combine authorized lectures into one register. Only finalized, non-future lectures count. Frozen eligibility and the latest authorized correction determine P, A or a dash. Percentages use eligible opportunities only and are N/A when none exist. The spreadsheet contains numeric percentage cells, generated count formulas, print settings and protected text. CSV contains the same table columns without workbook styling. Specialized shortage, monthly and semester exports retain their existing layout. The sample [workbook](sample-attendance-register.xlsx) contains fictional data only.
+
+Dashboard and academic read caches are scoped by backend, role and account. Temporary connection failures and 502/503/504 responses can show the last successful data with an offline indicator. Authorization failures do not use cached responses. Logout clears the account cache. Writes, verification and exports still require the server. A valid restored authenticated session is required to enter the app.
+
+## Deployment
+
+No schema migration or data import is required for this update. Keep Render auto-deploy disabled and preserve all existing secrets, credentials and PostgreSQL data. The backend must be manually deployed for the new export format. The prior Phase 9/10 API hardening is also pending deployment.
+
+Before deployment, confirm the actual Render proxy addresses and set `FORWARDED_ALLOW_IPS` to the trusted addresses only. The default trusts loopback. Verify HTTPS forwarding and authenticated requests in a staging deployment; an incorrect setting can cause HTTPS-required errors or incorrect client IPs. Do not use an unrestricted proxy trust setting without verifying network isolation. Review the deployed commit and environment settings before manually deploying. Check `/health`, authenticated role access and a synthetic register afterward. Do not seed or reimport production data.

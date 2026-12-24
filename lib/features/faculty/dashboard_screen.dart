@@ -48,7 +48,8 @@ class FacultyDashboardScreenState extends State<FacultyDashboardScreen> {
   Widget build(BuildContext context) => FutureBuilder<Map<String, dynamic>>(
     future: dashboard,
     builder: (context, snapshot) {
-      final data = snapshot.data ?? loadedData;
+      final data = snapshot.hasError ? null : snapshot.data ?? loadedData;
+      if (snapshot.hasError) loadedData = null;
       if (snapshot.connectionState != ConnectionState.done && data == null) {
         return const Padding(
           padding: EdgeInsets.all(48),
@@ -75,13 +76,15 @@ class FacultyDashboardScreenState extends State<FacultyDashboardScreen> {
         loadedData = snapshot.data;
       }
       final dashboardData = data!;
-      final recent = (dashboardData['recent_sessions'] as List<dynamic>? ?? const [])
-          .take(10);
+      final recent =
+          (dashboardData['recent_sessions'] as List<dynamic>? ?? const []).take(
+            10,
+          );
       final active = (dashboardData['active_sessions'] as num?)?.toInt() ?? 0;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (snapshot.hasError)
+          if (snapshot.hasError || widget.api.dashboardOffline)
             const ListTile(
               leading: Icon(Icons.cloud_off),
               title: Text('Offline — showing last successful dashboard data'),

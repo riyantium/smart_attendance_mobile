@@ -58,7 +58,6 @@ const academicSetupOrder = [
   'subjects',
   'students',
   'faculty',
-  'offerings',
   'class_enrollments',
   'assignments',
   'enrollments',

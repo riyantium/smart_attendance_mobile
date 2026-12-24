@@ -1,4 +1,6 @@
 // ignore_for_file: deprecated_member_use
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../api_client.dart';
@@ -21,6 +23,21 @@ class AcademicHomeSummary extends StatefulWidget {
 
 class _AcademicHomeSummaryState extends State<AcademicHomeSummary> {
   late Future<List<dynamic>> data = load();
+  Timer? retryTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    retryTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted && widget.api.academicOffline) refresh();
+    });
+  }
+
+  @override
+  void dispose() {
+    retryTimer?.cancel();
+    super.dispose();
+  }
 
   Future<List<dynamic>> load() => Future.wait([
     widget.api.academicGet('analytics'),

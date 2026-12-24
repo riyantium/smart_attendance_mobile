@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import academics as a
 from . import academic_service as svc
+from .attendance_register import register_data, render_register
 from .models import User, AttendanceSession, AuditLog, FallbackCode
 from .security import random_id
 
@@ -566,6 +567,15 @@ def router(db_dependency, require_roles, audit, settings):
                user=Depends(authenticated), db=Depends(db_dependency)):
         if format not in {"xlsx", "csv"}:
             svc.fail("Use xlsx or csv")
+        if report_type in {"student", "subject", "lecture", "division", "batch"}:
+            lectures, students = register_data(db, f, user, settings)
+            output = render_register(lectures, students, f, format)
+            audit(db, user.id, "ACADEMIC_EXPORT", report_type, format)
+            db.commit()
+            return StreamingResponse(output, media_type=("text/csv" if format == "csv" else
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"), headers={
+                "Content-Disposition": f'attachment; filename="attendance-register.{format}"',
+                "Cache-Control": "no-store"})
         query = report_rows(db, f, user, report_type)
         if report_type == "shortage":
             sub = query.subquery()

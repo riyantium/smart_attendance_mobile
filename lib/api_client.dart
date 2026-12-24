@@ -34,7 +34,11 @@ class ApiClient {
   String? accessToken;
   String? refreshToken;
   String? _academicUser;
+  String? _academicRole;
+  int _cacheGeneration = 0;
   bool academicOffline = false;
+  final Set<String> _offlineAcademicPaths = {};
+  bool dashboardOffline = false;
   String get _credentialKey =>
       'smart_attendance.auth.${BackendConfig.normalize(baseUrl)}';
   Future<void>? _refreshing;
@@ -75,15 +79,24 @@ class ApiClient {
       response = await _transport.send(request).timeout(timeout);
       text = await response.stream.bytesToString().timeout(timeout);
     } on TimeoutException {
-      throw ApiException(0, 'Backend connection timed out. A free server may be starting. Retry shortly.');
+      throw ApiException(
+        0,
+        'Backend connection timed out. A free server may be starting. Retry shortly.',
+      );
     } on http.ClientException {
-      throw ApiException(0, 'Cannot reach the backend. Check your connection and retry.');
+      throw ApiException(
+        0,
+        'Cannot reach the backend. Check your connection and retry.',
+      );
     }
     dynamic decoded;
     try {
       decoded = text.isEmpty ? <String, dynamic>{} : jsonDecode(text);
     } on FormatException {
-      throw ApiException(response.statusCode, 'Backend is temporarily unavailable. Retry shortly.');
+      throw ApiException(
+        response.statusCode,
+        'Backend is temporarily unavailable. Retry shortly.',
+      );
     }
     final authenticationError = _isAuthenticationError(decoded);
     if (response.statusCode == 401 &&
@@ -151,6 +164,13 @@ class ApiClient {
   }
 
   Future<void> _storeCredentials(Map<String, dynamic> result) async {
+    final user = result['user'] as Map?;
+    if (_academicUser != null &&
+        (_academicUser != user?['id'] || _academicRole != user?['role'])) {
+      await _invalidateAcademic();
+      _cacheGeneration++;
+      invalidateDashboardCache();
+    }
     accessToken = result['access_token'] as String?;
     refreshToken = result['refresh_token'] as String?;
     if (accessToken == null || refreshToken == null) {
@@ -160,16 +180,28 @@ class ApiClient {
     }
     await _storage.write(
       key: _credentialKey,
-      value: jsonEncode({'access': accessToken, 'refresh': refreshToken,
-        'user_id': (result['user'] as Map?)?['id']}),
+      value: jsonEncode({
+        'access': accessToken,
+        'refresh': refreshToken,
+        'user_id': user?['id'],
+        'role': user?['role'],
+      }),
     );
     _academicUser = (result['user'] as Map?)?['id'] as String?;
+    _academicRole = user?['role'] as String?;
   }
 
   Future<void> clearCredentials() async {
+    _cacheGeneration++;
+    if (_academicUser != null && _academicRole != null) {
+      await _invalidateAcademic();
+    }
     accessToken = null;
     refreshToken = null;
     _academicUser = null;
+    _academicRole = null;
+    academicOffline = dashboardOffline = false;
+    _offlineAcademicPaths.clear();
     await _storage.delete(key: _credentialKey);
     invalidateDashboardCache();
   }
@@ -219,10 +251,12 @@ class ApiClient {
     accessToken = credentials['access'] as String?;
     refreshToken = credentials['refresh'] as String?;
     _academicUser = credentials['user_id'] as String?;
+    _academicRole = credentials['role'] as String?;
     if (accessToken == null && refreshToken == null) return null;
     try {
       final result = await _request('GET', '/auth/me');
       _academicUser = result['id'] as String?;
+      _academicRole = result['role'] as String?;
       return result;
     } on ApiException catch (error) {
       if (error.status != 401) rethrow;
@@ -294,9 +328,9 @@ class ApiClient {
 
   Future<bool> health() async {
     final uri = Uri.parse('${baseUrl.replaceFirst(RegExp(r'/$'), '')}/health');
-    final response = await _transport.get(uri).timeout(
-      Duration(seconds: uri.scheme == 'https' ? 75 : 12),
-    );
+    final response = await _transport
+        .get(uri)
+        .timeout(Duration(seconds: uri.scheme == 'https' ? 75 : 12));
     return response.statusCode == 200;
   }
 
@@ -375,7 +409,10 @@ class ApiClient {
     if (!forceRefresh && _studentDashboardCache != null) {
       return _studentDashboardCache!;
     }
-    final future = _request('GET', '/attendance/dashboard');
+    final future = _cachedRead<Map<String, dynamic>>(
+      'student-dashboard',
+      () => _request('GET', '/attendance/dashboard'),
+    );
     _studentDashboardCache = future;
     try {
       return await future;
@@ -393,72 +430,142 @@ class ApiClient {
     if (!forceRefresh && _facultyDashboardCache != null) {
       return _facultyDashboardCache!;
     }
-    final previous = _facultyDashboardCache;
-    final future = _request('GET', '/faculty/dashboard');
+    final future = _cachedRead<Map<String, dynamic>>(
+      'faculty-dashboard',
+      () => _request('GET', '/faculty/dashboard'),
+    );
     _facultyDashboardCache = future;
     try {
       return await future;
     } catch (_) {
       if (identical(_facultyDashboardCache, future)) {
-        _facultyDashboardCache = previous;
+        _facultyDashboardCache = null;
       }
       rethrow;
     }
   }
 
-  Future<List<dynamic>> users({String search = '', int offset = 0}) async =>
-      (await _requestAny('GET', '/admin/users?search=${Uri.encodeQueryComponent(search)}&offset=$offset')) as List<dynamic>;
-  Future<Map<String, dynamic>> saveUser(Map<String, dynamic> data, {String? id}) =>
-      _request(id == null ? 'POST' : 'PATCH', id == null ? '/admin/users' : '/admin/users/$id', body: data);
+  Future<List<dynamic>> users({
+    String search = '',
+    int offset = 0,
+  }) async => (await _requestAny(
+    'GET',
+    '/admin/users?search=${Uri.encodeQueryComponent(search)}&offset=$offset',
+  )) as List<dynamic>;
+  Future<Map<String, dynamic>> saveUser(
+    Map<String, dynamic> data, {
+    String? id,
+  }) => _request(
+    id == null ? 'POST' : 'PATCH',
+    id == null ? '/admin/users' : '/admin/users/$id',
+    body: data,
+  );
 
-  String get _academicPrefix => 'academic.${BackendConfig.normalize(baseUrl)}.${_academicUser ?? ''}';
-  Future<dynamic> academicGet(String path) async {
-    final cacheable = _academicUser != null && (path.startsWith('analytics') || path.startsWith('timetable'));
-    final key = '$_academicPrefix.$path';
+  String get _academicPrefix =>
+      'academic.${BackendConfig.normalize(baseUrl)}.${_academicRole ?? ''}.${_academicUser ?? ''}';
+  bool _temporaryFailure(ApiException error) =>
+      [0, 502, 503, 504].contains(error.status);
+
+  Future<T> _cachedRead<T>(
+    String path,
+    Future<T> Function() fetch, {
+    bool dashboard = true,
+  }) async {
+    final prefix = _academicPrefix;
+    final generation = _cacheGeneration;
+    final canCache = _academicUser != null && _academicRole != null;
+    final key = '$prefix.$path';
     try {
-      final result = await _requestAny('GET', '/academics/$path');
-      academicOffline = false;
-      if (cacheable) {
-        await _storage.write(key: key, value: jsonEncode(result));
-        final keys = (await _storage.read(key: '$_academicPrefix.keys'))?.split('\n').toSet() ?? <String>{};
-        keys.add(key);
-        await _storage.write(key: '$_academicPrefix.keys', value: keys.join('\n'));
+      final result = await fetch();
+      if (generation != _cacheGeneration) {
+        throw ApiException(401, 'Session changed.');
       }
+      if (dashboard) {
+        dashboardOffline = false;
+      } else {
+        _offlineAcademicPaths.remove(path);
+        academicOffline = _offlineAcademicPaths.isNotEmpty;
+      }
+      if (canCache) await _storage.write(key: key, value: jsonEncode(result));
       return result;
     } on ApiException catch (e) {
-      if (e.status == 0 && cacheable) {
+      if (_temporaryFailure(e) && canCache && generation == _cacheGeneration) {
         final saved = await _storage.read(key: key);
-        if (saved != null) { academicOffline = true; return jsonDecode(saved); }
+        if (saved != null && generation == _cacheGeneration) {
+          if (dashboard) {
+            dashboardOffline = true;
+          } else {
+            _offlineAcademicPaths.add(path);
+            academicOffline = true;
+          }
+          return jsonDecode(saved) as T;
+        }
       }
       rethrow;
     }
   }
-  Future<void> _invalidateAcademic() async {
-    final keys = (await _storage.read(key: '$_academicPrefix.keys'))?.split('\n') ?? const <String>[];
-    for (final key in keys) { if (key.isNotEmpty) await _storage.delete(key: key); }
-    await _storage.delete(key: '$_academicPrefix.keys');
+
+  Future<dynamic> academicGet(String path) async {
+    if (path.startsWith('analytics') || path.startsWith('timetable')) {
+      return _cachedRead(
+        path,
+        () => _requestAny('GET', '/academics/$path'),
+        dashboard: false,
+      );
+    }
+    return _requestAny('GET', '/academics/$path');
   }
-  Future<Map<String, dynamic>> academicPost(String path, Map<String, dynamic> body) async {
+
+  Future<void> _invalidateAcademic() async {
+    final prefix = '$_academicPrefix.';
+    final legacyPrefix = 'academic.${BackendConfig.normalize(baseUrl)}.$_academicUser.';
+    final keys = (await _storage.readAll()).keys
+        .where((key) => key.startsWith(prefix) || key.startsWith(legacyPrefix))
+        .toList();
+    for (final key in keys) {
+      await _storage.delete(key: key);
+    }
+  }
+
+  Future<Map<String, dynamic>> academicPost(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
     final result = await _request('POST', '/academics/$path', body: body);
     await _invalidateAcademic();
     return result;
   }
-  Future<Map<String, dynamic>> academicPatch(String path, Map<String, dynamic> body) async {
+
+  Future<Map<String, dynamic>> academicPatch(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
     final result = await _request('PATCH', '/academics/$path', body: body);
     await _invalidateAcademic();
     return result;
   }
 
-  Future<Uint8List> academicExport(String type, String format, {Map<String, String> filters = const {}}) async {
-    final uri = Uri.parse('${baseUrl.replaceFirst(RegExp(r'/$'), '')}/academics/exports/$type')
-        .replace(queryParameters: {'format': format, ...filters});
-    Future<http.Response> fetch() async => _transport.get(uri, headers: _headers).timeout(const Duration(seconds: 90));
+  Future<Uint8List> academicExport(
+    String type,
+    String format, {
+    Map<String, String> filters = const {},
+  }) async {
+    final uri = Uri.parse(
+      '${baseUrl.replaceFirst(RegExp(r'/$'), '')}/academics/exports/$type',
+    ).replace(queryParameters: {'format': format, ...filters});
+    Future<http.Response> fetch() async => _transport
+        .get(uri, headers: _headers)
+        .timeout(const Duration(seconds: 90));
     var response = await fetch();
     if (response.statusCode == 401 && refreshToken != null) {
-      await (_refreshing ??= _refreshAccessToken().whenComplete(() => _refreshing = null));
+      await (_refreshing ??= _refreshAccessToken().whenComplete(
+        () => _refreshing = null,
+      ));
       response = await fetch();
     }
-    if (response.statusCode != 200) throw ApiException(response.statusCode, 'Report download failed.');
+    if (response.statusCode != 200) {
+      throw ApiException(response.statusCode, 'Report download failed.');
+    }
     return response.bodyBytes;
   }
 

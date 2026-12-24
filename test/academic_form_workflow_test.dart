@@ -9,6 +9,7 @@ import 'package:smart_attendance_mobile/api_client.dart';
 import 'package:smart_attendance_mobile/features/academics/academic_catalog.dart';
 import 'package:smart_attendance_mobile/features/academics/academic_entity_dialog.dart';
 import 'package:smart_attendance_mobile/features/academics/academics_screen.dart';
+import 'package:smart_attendance_mobile/features/academics/subject_classes_dialog.dart';
 
 /// The fixture is an API response from an isolated SQLite setup workflow.
 class FormApi extends ApiClient {
@@ -151,6 +152,42 @@ Future<void> department(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('subject classes retain existing faculty and preselect subject', (
+    tester,
+  ) async {
+    final api = FormApi();
+    final subject = api.rows['subjects']!.single;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => SubjectClassesDialog(
+                  api: api,
+                  schema: api.schema,
+                  subject: subject,
+                ),
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tap(tester, 'Open');
+    expect(find.text('Assign faculty'), findsOneWidget);
+    expect(find.text('Edit class'), findsOneWidget);
+    await tap(tester, 'Add class association');
+    expect(find.textContaining('=Networks'), findsWidgets);
+    await tap(tester, 'Cancel');
+    await tap(tester, 'Close');
+    expect(api.writes, isEmpty);
+    expect(api.rows['offerings'], hasLength(1));
+    expect(api.rows['assignments'], hasLength(1));
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('academic form remains usable with a phone keyboard open', (
     tester,
   ) async {

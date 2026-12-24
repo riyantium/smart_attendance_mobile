@@ -12,11 +12,13 @@ class AcademicEntityDialog extends StatefulWidget {
     required this.kind,
     required this.schema,
     this.existing,
+    this.initial = const {},
   });
   final ApiClient api;
   final String kind;
   final Map<String, dynamic> schema;
   final Map<String, dynamic>? existing;
+  final Map<String, dynamic> initial;
   @override
   State<AcademicEntityDialog> createState() => _AcademicEntityDialogState();
 }
@@ -37,6 +39,7 @@ class _AcademicEntityDialogState extends State<AcademicEntityDialog> {
     fields = (widget.schema[widget.kind] as List)
         .map((v) => Map<String, dynamic>.from(v as Map))
         .toList();
+    values.addAll(widget.initial);
     values.addAll(widget.existing ?? {});
     values['active'] ??= true;
     oneTime = values['one_date'] != null;
@@ -89,14 +92,15 @@ class _AcademicEntityDialogState extends State<AcademicEntityDialog> {
   }
 
   bool locked(Map<String, dynamic> f) =>
+      widget.initial.containsKey(f['name']) ||
       widget.existing != null &&
-      (f['reference'] != null ||
-          ([
-                'enrollments',
-                'class_enrollments',
-                'assignments',
-              ].contains(widget.kind) &&
-              !['active', 'ends_on'].contains(f['name'])));
+          (f['reference'] != null ||
+              ([
+                    'enrollments',
+                    'class_enrollments',
+                    'assignments',
+                  ].contains(widget.kind) &&
+                  !['active', 'ends_on'].contains(f['name'])));
 
   List<Map<String, dynamic>> choices(Map<String, dynamic> field) {
     final ref = field['reference'] as String;

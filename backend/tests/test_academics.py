@@ -64,13 +64,14 @@ def test_academic_eligibility_reports_and_history(client):
                        json={"student_id": student, "decision": "ABSENT", "reason": "review"}).status_code == 200
     assert client.get("/academics/analytics", headers=auth(s)).json()["absent"] == 1
     csv = client.get("/academics/exports/lecture?format=csv", headers=auth(f))
-    assert csv.status_code == 200 and "'=Networks" in csv.text
+    assert csv.status_code == 200 and "Sr. No.,PRN,Student Name" in csv.text
+    assert ",A,0,1,0.00%" in csv.text
     xlsx = client.get("/academics/exports/lecture?format=xlsx", headers=auth(f))
     assert xlsx.status_code == 200
     workbook = load_workbook(BytesIO(xlsx.content))
-    assert workbook.active.freeze_panes == "A5"
-    assert workbook["Lecture matrix"].freeze_panes == "D2"
-    assert "Absent" in [cell.value for row in workbook["Lecture matrix"] for cell in row]
+    assert workbook.active.freeze_panes == "D7"
+    assert workbook.active["D7"].value == "A"
+    assert workbook.active["E7"].value == '=COUNTIF(D7:D7,"P")'
 
 def test_planning():
     assert planning(0, 0, 75)["consecutive_present_needed"] is None
